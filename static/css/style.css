@@ -316,8 +316,6 @@ input[type=range] { accent-color: var(--ink); width: 100%; min-height: 36px; }
 .scan-box { width: min(96vw, 640px); display: flex; flex-direction: column; gap: 14px; color: #fff; text-align: center; }
 .scan-view { position: relative; border-radius: 20px; overflow: hidden; background: #000; }
 .scan-view video { width: 100%; display: block; }
-.scan-zoom { display: flex; align-items: center; gap: 12px; justify-content: center; font-weight: 700; }
-.scan-zoom input { width: min(60%, 320px); }
 .scan-line { position: absolute; left: 10%; right: 10%; top: 50%; height: 2px; background: #9cc7e4; box-shadow: 0 0 12px #9cc7e4; animation: sweep 1.8s ease-in-out infinite alternate; }
 @keyframes sweep { from { top: 30%; } to { top: 70%; } }
 .scan-hint { margin: 0; color: rgba(255,255,255,.75); }
