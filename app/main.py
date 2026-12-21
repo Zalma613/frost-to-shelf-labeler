@@ -237,6 +237,8 @@ def parse_barcode(data: BarcodeIn):
         "is_gs1": info["is_gs1"],
         "gtin": info["gtin"],
         "factory_expiry": info["factory_expiry"].isoformat() if info["factory_expiry"] else None,
+        "expiry_uncertain": info["expiry_uncertain"],
+        "batch": info["ais"].get("10"),
         "product": product,
     }
 

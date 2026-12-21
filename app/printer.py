@@ -206,7 +206,8 @@ class NiimbotB1:
         raise PrinterError(f"A nyomtató nem válaszolt (0x{cmd:02X}).")
 
     async def print_rows(self, width: int, height: int, rows: list[bytes], quantity: int = 1,
-                         density: int = 3, label_type: int = 1) -> None:
+                         density: int = 3, label_type: int = 1, status_timeout: float | None = None,
+                         end_tries: int = 20) -> None:
         quantity = max(1, min(int(quantity), 99))
         await self.transceive(Cmd.SET_LABEL_DENSITY, bytes([max(1, min(5, density))]), 16)
         await self.transceive(Cmd.SET_LABEL_TYPE, bytes([label_type]), 16)
@@ -219,24 +220,33 @@ class NiimbotB1:
                 await asyncio.sleep(self.t.packet_delay)
         await self.transceive(Cmd.END_PAGE_PRINT, b"\x01")
 
-        end = time.monotonic() + 15 + 4 * quantity
+        # a nyomtatás csak akkor sikeres, ha a nyomtató igazolja a kész oldalakat
+        end = time.monotonic() + (status_timeout if status_timeout is not None else 15 + 4 * quantity)
+        page = 0
         while time.monotonic() < end:
             try:
-                st = await self.transceive(Cmd.GET_PRINT_STATUS, b"\x01", 16, timeout=1.5)
-                if len(st) >= 2 and struct.unpack(">H", st[:2])[0] >= quantity:
-                    break
+                st = await self.transceive(Cmd.GET_PRINT_STATUS, b"\x01", 16, timeout=min(1.5, max(0.05, end - time.monotonic())))
+                if len(st) >= 2:
+                    page = struct.unpack(">H", st[:2])[0]
+                    if page >= quantity:
+                        break
             except PrinterError:
                 pass
-            await asyncio.sleep(0.3)
+            await asyncio.sleep(0.3 if status_timeout is None else 0.02)
+        if page < quantity:
+            raise PrinterError(f"A nyomtató nem igazolta a nyomtatást ({page}/{quantity} kész). "
+                               "Van címke, zárva a fedél?")
 
-        for _ in range(20):
+        for _ in range(end_tries):
             try:
-                r = await self.transceive(Cmd.END_PRINT, b"\x01", timeout=1.0)
+                r = await self.transceive(Cmd.END_PRINT, b"\x01", timeout=1.0 if status_timeout is None else 0.05)
                 if r and r[0]:
                     break
             except PrinterError:
                 pass
-            await asyncio.sleep(0.2)
+            await asyncio.sleep(0.2 if status_timeout is None else 0.01)
+        else:
+            raise PrinterError("A nyomtatás lezárása nem sikerült. Ellenőrizd a nyomtatót.")
 
 
 _print_lock = asyncio.Lock()

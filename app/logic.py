@@ -155,7 +155,18 @@ def parse_gs1(raw: str) -> dict[str, str] | None:
             end = s.find(GS, start)
             if end == -1 or end - start > maxlen:
                 end = min(n, start + maxlen) if end == -1 else end
-            result[ai] = s[start:end]
+            val = s[start:end]
+            if end == n and GS not in s:
+                # FNC1 (GS) nélküli olvasó: a mező elnyelheti a utána következő lejáratot (17/15/16 + YYMMDD)
+                cut = _split_trailing_date(val)
+                if cut is not None:
+                    result["_uncertain"] = "1"
+                    val, tail = val[:cut], val[cut:]
+                    result[ai] = val
+                    result[tail[:2]] = tail[2:8]
+                    i = n
+                    continue
+            result[ai] = val
             i = end
         else:
             break  # ismeretlen AI – amit eddig kinyertünk, azt megtartjuk
@@ -164,6 +175,16 @@ def parse_gs1(raw: str) -> dict[str, str] | None:
     if not gtin or not gtin_check_ok(gtin):
         return None
     return result
+
+
+def _split_trailing_date(val: str) -> int | None:
+    """Az utolsó érvényes dátumot adó „17|15|16 + YYMMDD” minta kezdete a mezőértékben (vagy None).
+    Konzervatív: csak akkor vágunk, ha a minta a mező VÉGÉN áll (a mező nem folytatódik utána)."""
+    for m in reversed(list(re.finditer(r"(?=(1[567]\d{6}))", val))):
+        k = m.start(1)
+        if k >= 1 and len(val) - k == 8 and gs1_date(val[k + 2:k + 8]):
+            return k
+    return None
 
 
 def gs1_date(yymmdd: str) -> date | None:
@@ -211,11 +232,12 @@ def analyze_barcode(raw: str) -> dict:
                 exp = d
                 break
         lookup = [gtin, clean_barcode(raw)]
+        uncertain = ais.pop("_uncertain", None) == "1" or exp is None
         return {"raw": raw, "is_gs1": True, "gtin": gtin, "factory_expiry": exp,
-                "lookup_codes": lookup, "ais": ais}
+                "lookup_codes": lookup, "ais": ais, "expiry_uncertain": uncertain}
     code = clean_barcode(raw)
     return {"raw": raw, "is_gs1": False, "gtin": None, "factory_expiry": None,
-            "lookup_codes": [code], "ais": {}}
+            "lookup_codes": [code], "ais": {}, "expiry_uncertain": False}
 
 
 def find_product(products: list[dict], lookup_codes: list[str]) -> dict | None:

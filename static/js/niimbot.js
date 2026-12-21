@@ -30,6 +30,8 @@ export class NiimbotBle extends EventTarget {
     this.waiters = []; this.busy = false; this.hb = null;
   }
 
+  namePrefix = "B1";
+
   get supported() { return !!navigator.bluetooth; }
   get connected() { return !!(this.device && this.device.gatt.connected && this.char); }
 
@@ -41,10 +43,11 @@ export class NiimbotBle extends EventTarget {
       throw new Error("Ez a böngésző nem támogatja a Web Bluetooth-t. Androidon Chrome, iPhone-on Bluefy kell, HTTPS-en vagy localhoston.");
     }
     const device = await navigator.bluetooth.requestDevice({
-      filters: [{ namePrefix: "B1" }, { namePrefix: "B" }, { services: [SERVICE] }],
+      filters: [{ namePrefix: this.namePrefix || "B1" }, { services: [SERVICE] }],
       optionalServices: [SERVICE],
     });
     await this._attach(device);
+    try { localStorage.setItem(DEVICE_KEY, device.id); } catch { /* privát mód */ }
   }
 
   /** Eszközválasztó nélküli újracsatlakozás a már ismert nyomtatóhoz. */
@@ -52,26 +55,33 @@ export class NiimbotBle extends EventTarget {
     if (this.connected) return true;
     let device = this.device;
     if (!device && navigator.bluetooth?.getDevices) {
+      // csak a korábban kiválasztott, elmentett azonosítójú nyomtatóhoz csatlakozunk
+      let saved = null;
+      try { saved = localStorage.getItem(DEVICE_KEY); } catch { /* privát mód */ }
+      if (!saved) return false;
       const list = await navigator.bluetooth.getDevices();
-      device = list.find((d) => (d.name || "").startsWith("B")) || null;
+      device = list.find((d) => d.id === saved) || null;
     }
     if (!device) return false;
     try { await this._attach(device); return true; } catch { return false; }
   }
 
   async _attach(device) {
+    // a kezelőket eszközönként/karakterisztikánként egyszer regisztráljuk (újracsatlakozáskor előbb levesszük)
+    if (this.device && this._onDisc) this.device.removeEventListener("gattserverdisconnected", this._onDisc);
+    if (this.char && this._onVal) this.char.removeEventListener("characteristicvaluechanged", this._onVal);
     this.device = device;
-    device.addEventListener("gattserverdisconnected", () => {
-      this.char = null; clearInterval(this.hb); this._emit();
-    });
+    this._onDisc = () => { this.char = null; clearInterval(this.hb); this._emit(); };
+    this._onVal = (e) => {
+      const v = e.target.value;
+      this._feed(new Uint8Array(v.buffer, v.byteOffset, v.byteLength));
+    };
+    device.addEventListener("gattserverdisconnected", this._onDisc);
     const server = await device.gatt.connect();
     const svc = await server.getPrimaryService(SERVICE);
     this.char = await svc.getCharacteristic(CHAR);
     await this.char.startNotifications();
-    this.char.addEventListener("characteristicvaluechanged", (e) => {
-      const v = e.target.value;
-      this._feed(new Uint8Array(v.buffer, v.byteOffset, v.byteLength));
-    });
+    this.char.addEventListener("characteristicvaluechanged", this._onVal);
     clearInterval(this.hb);
     this.hb = setInterval(() => {
       if (this.connected && !this.busy) this._write(packet(Cmd.HEARTBEAT, [1])).catch(() => {});
@@ -151,25 +161,32 @@ export class NiimbotBle extends EventTarget {
         if (y % 20 === 0) onProgress(y / bitmap.rows.length * 0.7);
       }
       await this._transceive(Cmd.END_PAGE, [1]);
+      // a nyomtatás csak akkor sikeres, ha a nyomtató igazolja a kész oldalakat
       const deadline = Date.now() + 15000 + 4000 * q;
+      let page = 0;
       while (Date.now() < deadline) {
         try {
           const st = await this._transceive(Cmd.PRINT_STATUS, [1], 16, 1500);
-          const page = (st[0] << 8) | st[1];
+          page = (st[0] << 8) | st[1];
           onProgress(0.7 + 0.3 * Math.min(1, page / q));
           if (page >= q) break;
         } catch { /* nincs státusz – várunk tovább */ }
         await sleep(300);
       }
-      for (let i = 0; i < 20; i++) {
-        try { const r = await this._transceive(Cmd.END_PRINT, [1], 1, 1000); if (r[0]) break; } catch { /* újra */ }
-        await sleep(200);
+      if (page < q) throw new Error(`A nyomtató nem igazolta a nyomtatást (${page}/${q} kész). Van címke, zárva a fedél?`);
+      let ended = false;
+      for (let i = 0; i < 20 && !ended; i++) {
+        try { const r = await this._transceive(Cmd.END_PRINT, [1], 1, 1000); ended = !!r[0]; } catch { /* újra */ }
+        if (!ended) await sleep(200);
       }
+      if (!ended) throw new Error("A nyomtatás lezárása nem sikerült. Ellenőrizd a nyomtatót.");
       onProgress(1);
     } finally {
       this.busy = false;
     }
   }
 }
+
+const DEVICE_KEY = "niimbotDeviceId";
 
 function popcnt(b) { let c = 0; while (b) { c += b & 1; b >>= 1; } return c; }

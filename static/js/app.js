@@ -206,7 +206,7 @@ async function handleCode(raw) {
   if (!raw) return;
   try {
     const r = await api("/api/parse-barcode", { method: "POST", body: { code: raw } });
-    if (r.product) openConfirm(r.product, { barcode: r.code, factoryExpiry: r.factory_expiry });
+    if (r.product) openConfirm(r.product, { barcode: r.code, factoryExpiry: r.factory_expiry, uncertain: r.expiry_uncertain });
     else openLearn(r.code, r.factory_expiry);
   } catch (e) { toast(e.message, "err"); }
 }
@@ -223,7 +223,7 @@ $("#manualForm").addEventListener("submit", (e) => {
 // ---------------------------------------------------------------------------
 // Megerősítés
 // ---------------------------------------------------------------------------
-async function openConfirm(product, { barcode = null, factoryExpiry = null } = {}) {
+async function openConfirm(product, { barcode = null, factoryExpiry = null, uncertain = false } = {}) {
   if (!product) return;
   let preview;
   try { preview = await api("/api/thaw/preview", { method: "POST", body: { product_id: product.id } }); }
@@ -237,6 +237,7 @@ async function openConfirm(product, { barcode = null, factoryExpiry = null } = {
   $("#cConsume").textContent = fmtShort(preview.label_consume_until || preview.consume_until);
   $("#cExpiry").value = factoryExpiry || "";
   $("#cExpReq").classList.toggle("hidden", !product.require_factory_expiry);
+  $("#cExpWarn").classList.toggle("hidden", !uncertain);
   $("#cQty").textContent = "1"; $("#cQty").dataset.v = "1";
   $("#cLinesEdit").classList.add("hidden");
   $("#view-confirm .printer-stage").classList.remove("printing");
@@ -725,6 +726,7 @@ $("#settingsForm").addEventListener("submit", async (e) => {
   if (newPin) values.admin_pin = newPin;
   try {
     state.settings = await api("/api/settings", { method: "PUT", body: { values } });
+    printer.namePrefix = state.settings.ble_name || "B1";
     if (newPin) sessionStorage.setItem("adminPin", newPin);
     updatePrinterBtn(); await loadProducts();
     toast("Beállítások mentve");
@@ -749,6 +751,7 @@ setInterval(() => { if (state.view === "home" && !document.hidden) loadToday(); 
 (async function init() {
   try {
     state.settings = await api("/api/settings");
+    printer.namePrefix = state.settings.ble_name || "B1";
     await loadLogo();
     await loadProducts();
   } catch (e) { toast(`Nincs kapcsolat a szerverrel: ${e.message}`, "err"); }

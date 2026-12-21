@@ -347,3 +347,51 @@ def test_custom_print_logged_and_protected(client):
         row = conn.execute("SELECT * FROM custom_prints").fetchone()
     assert row["lines"] == "Allergén: tej\nNyitva: ma" and row["quantity"] == 2
     assert client.get("/api/custom-prints").json()[0]["lines"] == ["Allergén: tej", "Nyitva: ma"]
+
+
+def test_gs1_without_fnc1_keeps_expiry():
+    g = "0105995327000015"
+    a = logic.analyze_barcode(g + "10ABC123" + "17271231")             # kézi olvasó, GS nélkül
+    assert a["factory_expiry"] == date(2027, 12, 31) and a["ais"]["10"] == "ABC123" and a["expiry_uncertain"] is True
+    b = logic.analyze_barcode(g + "10ABC123" + "\x1d" + "17271231")     # rendes FNC1-gyel
+    assert b["factory_expiry"] == date(2027, 12, 31) and b["expiry_uncertain"] is False
+    c = logic.analyze_barcode(g + "10ABC123")                           # lejárat nélküli GS1 kód
+    assert c["factory_expiry"] is None and c["expiry_uncertain"] is True
+    assert logic.analyze_barcode("5998765432103")["expiry_uncertain"] is False
+
+
+# ---------------------------------------------------------------- nyomtató igazolás
+
+class _FakeTransport:
+    """Ál-nyomtató: minden parancsra válaszol, de a nyomtatási státusz mindig 0 oldalt mutat."""
+    packet_delay = 0.0
+
+    def __init__(self, pages=0):
+        self.out, self.pages = [], pages
+
+    async def write(self, data):
+        cmd = data[2]
+        if cmd == printer.Cmd.IMAGE_ROW:
+            return
+        if cmd == printer.Cmd.GET_PRINT_STATUS:
+            self.out.append(printer.build_packet((cmd + 16) & 0xFF, bytes([0, self.pages, 0, 0])))
+        elif cmd in (printer.Cmd.SET_LABEL_DENSITY, printer.Cmd.SET_LABEL_TYPE):
+            self.out.append(printer.build_packet((cmd + 16) & 0xFF, b"\x01"))
+        else:
+            self.out.append(printer.build_packet((cmd + 1) & 0xFF, b"\x01"))
+
+    async def read(self, timeout):
+        import asyncio
+        if self.out:
+            return self.out.pop(0)
+        await asyncio.sleep(min(timeout, 0.01))
+        return b""
+
+
+def test_print_without_confirmation_raises():
+    import asyncio
+    rows = [b"\x00" * 6] * 4
+    with pytest.raises(printer.PrinterError, match="nem igazolta"):
+        asyncio.run(printer.NiimbotB1(_FakeTransport(pages=0)).print_rows(48, 4, rows, 1, status_timeout=0.2, end_tries=2))
+    # igazolt nyomtatás hibátlan
+    asyncio.run(printer.NiimbotB1(_FakeTransport(pages=1)).print_rows(48, 4, rows, 1, status_timeout=0.5, end_tries=2))
