@@ -1,6 +1,7 @@
 import { renderLabel, toPrintCanvas, canvasToRows } from "./label.js";
 import { NiimbotBle } from "./niimbot.js";
-import { scanBarcode } from "./scanner.js";
+import { scanBarcode, scanExpiry, takeLastFrame } from "./scanner.js";
+import { readExpiry, preloadOcr } from "./ocr.js";
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -357,6 +358,11 @@ async function openConfirm(product, { barcode = null, factoryExpiry = null, unce
   $("#cThawed").textContent = fmtShort(preview.label_thawed_at || preview.thawed_at);
   $("#cConsume").textContent = fmtShort(preview.label_consume_until || preview.consume_until);
   $("#cExpiry").value = factoryExpiry || "";
+  setSuggest(null);
+  if (product.require_factory_expiry && !factoryExpiry) {   // a vonalkód-olvasás képkockáján a háttérben megnézzük, látszik-e a lejárat
+    const fr = takeLastFrame();
+    if (fr) readExpiry(fr, fr.width, fr.height).then((r) => { if (r.date && state.confirm?.product.id === product.id && !$("#cExpiry").value) suggestExpiry(r.date); }).catch(() => {});
+  }
   $("#cExpReq").classList.toggle("hidden", !product.require_factory_expiry);
   $("#cExpWarn").classList.toggle("hidden", !uncertain);
   $("#cQty").textContent = String(qty); $("#cQty").dataset.v = String(qty);
@@ -367,6 +373,21 @@ async function openConfirm(product, { barcode = null, factoryExpiry = null, unce
   drawConfirm();
   $("#cCanvas").scrollIntoView({ block: "nearest" });
 }
+// A kamerával olvasott lejárat csak javaslat: a mentés előtt meg kell erősíteni.
+function setSuggest(date) {
+  if (state.confirm) state.confirm.expiryPending = !!date;
+  $("#cExpSuggest").classList.toggle("hidden", !date);
+  if (date) $("#cExpSugText").textContent = `Lejárat: ${date.replaceAll("-", ".")}.`;
+}
+function suggestExpiry(date) { $("#cExpiry").value = date; setSuggest(date); }
+$("#cExpYes").addEventListener("click", () => setSuggest(null));
+$("#cExpNo").addEventListener("click", () => { $("#cExpiry").value = ""; setSuggest(null); });
+$("#cExpiry").addEventListener("input", () => setSuggest(null));
+$("#cExpScan").addEventListener("click", async () => {
+  preloadOcr();
+  try { const d = await scanExpiry(); if (d) suggestExpiry(d); } catch (e) { toast(e?.message || String(e), "err"); }
+});
+
 function drawConfirm() { renderLabel($("#cCanvas"), state.confirm.labelLines, state.settings); }
 function resetSaveBtn() { const b = $("#cSave"); b.disabled = false; $("use", b).setAttribute("href", "#i-print"); setBtnProgress(b, 0, "Mentés és nyomtatás"); }
 
@@ -452,6 +473,7 @@ $("#cSave").addEventListener("click", async () => {
   if (c.product.require_factory_expiry && !$("#cExpiry").value) {
     toast("Add meg a gyári lejáratot.", "err"); shake($("#cExpiry")); $("#cExpiry").focus(); return;
   }
+  if (c.expiryPending) { toast("Erősítsd meg a lejáratot.", "err"); shake($("#cExpSuggest")); return; }
   if (!$("#cNameErr").classList.contains("hidden")) { toast("A név nem tartalmazhat dátumot.", "err"); $("#cNameInput").focus(); return; }
   let skipPrint = false;
   try { await ensurePrinterReady(); }

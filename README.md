@@ -122,3 +122,10 @@ pytest
 ```
 
 Mappák: `app/` (backend), `static/` (frontend), `templates/` (sablonok), `data/` (SQLite adatbázis és logó), `output/` (havi naplók). A `data/` és `output/` mappák nem kerülnek a gitbe. **Ezekről rendszeresen készíts biztonsági mentést.**
+
+## Lejárat beolvasása kamerával
+
+A megerősítő képernyőn a gyári lejárat mellett a kamera gombbal a csomagolásra nyomtatott dátumot is beolvashatod (offline szövegfelismerés, `static/vendor/tesseract/`, Apache-2.0). Az eredmény csak javaslat: mentés előtt a **Jó** gombbal meg kell erősíteni. Ha a vonalkód beolvasásakor a dátum is látszott, a program magától javasolja.
+A kamera gyenge fényben vakut kapcsol (ahol a böngésző engedi; iPhone-on nincs), az életlen képkockákat kihagyja, és ahol lehet, éles állóképet kér a kamerától.
+
+A papír napló adataihoz a termékeknél megadható a **Napló-csoport** és a **Betűjel**, a selejt darabszám utólag rögzíthető (`POST /api/logs/{id}/waste`). A havi Word/Excel napló kinézete nem változott.

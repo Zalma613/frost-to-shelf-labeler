@@ -319,6 +319,13 @@ input[type=range] { accent-color: var(--ink); width: 100%; min-height: 36px; }
 .scan-line { position: absolute; left: 10%; right: 10%; top: 50%; height: 2px; background: #9cc7e4; box-shadow: 0 0 12px #9cc7e4; animation: sweep 1.8s ease-in-out infinite alternate; }
 @keyframes sweep { from { top: 30%; } to { top: 70%; } }
 .scan-hint { margin: 0; color: rgba(255,255,255,.75); }
+.scan-title { font-weight: 700; font-size: 1.1rem; }
+.scan-torch { position: absolute; right: 12px; bottom: 12px; border: 0; border-radius: 999px; padding: 8px 16px; font-weight: 700; background: rgba(0,0,0,.55); color: #fff; }
+.scan-torch.on { background: #ffd24a; color: #111; }
+.exp-row { display: flex; gap: 8px; }
+.exp-row .input { flex: 1; }
+.exp-suggest { display: flex; align-items: center; gap: 8px; margin-top: 8px; padding: 8px 12px; border-radius: 12px; background: color-mix(in srgb, var(--accent, #2f7fb5) 14%, transparent); font-weight: 600; }
+.exp-suggest span { flex: 1; }
 .scan-cancel { color: #fff; border: 1px solid rgba(255,255,255,.4); background: transparent; }
 
 @media (prefers-reduced-motion: reduce) {

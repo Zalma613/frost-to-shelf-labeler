@@ -785,3 +785,12 @@ def test_log_group_prefix_and_waste(client):
     assert client.post(f"/api/logs/{lid}/waste", json={"waste_qty": 2}).json()["waste_qty"] == 2
     assert client.post("/api/logs/99999/waste", json={"waste_qty": 1}).status_code == 404
     assert client.post(f"/api/logs/{lid}/waste", json={"waste_qty": -1}).status_code == 422
+
+
+def test_expiry_date_parser_js():
+    import shutil, subprocess, pathlib
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("nincs node")
+    r = subprocess.run([node, str(pathlib.Path(__file__).parent / "dateparse_check.mjs")], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr

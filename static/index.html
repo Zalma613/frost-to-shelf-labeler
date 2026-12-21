@@ -103,7 +103,10 @@
 
       <label class="field">
         <span>Gyári lejárat <em id="cExpReq" class="req hidden">kötelező</em></span>
-        <input id="cExpiry" type="date" class="input">
+        <div class="exp-row"><input id="cExpiry" type="date" class="input">
+          <button type="button" id="cExpScan" class="icon-btn" aria-label="Lejárat beolvasása"><svg class="ico"><use href="#i-scan"/></svg></button></div>
+        <div id="cExpSuggest" class="exp-suggest hidden"><span id="cExpSugText"></span>
+          <button type="button" id="cExpYes" class="btn btn-go">Jó</button><button type="button" id="cExpNo" class="btn btn-ghost">Nem</button></div>
         <small id="cExpWarn" class="muted hidden">Ellenőrizd a gyári lejáratot.</small>
       </label>
     </div>

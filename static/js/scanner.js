@@ -2,9 +2,10 @@
 // a helyben tárolt html5-qrcode könyvtár; mindkettőt a saját kivágó/nagyító hurok táplálja. Nincs CDN, internet nélkül is működik.
 
 const FORMATS = ["ean_13", "ean_8", "code_128", "upc_a", "upc_e", "itf", "code_39", "data_matrix", "qr_code"];
+import { readExpiry } from "./ocr.js";
 const H5_URL = "/static/vendor/html5-qrcode.min.js";
 
-let overlay, video, stream, rafId, h5, resolveFn;
+let overlay, video, stream, rafId, h5, resolveFn, torchBtn, titleEl, lastFrame = null;
 
 function ensureOverlay() {
   if (overlay) return;
@@ -12,12 +13,16 @@ function ensureOverlay() {
   overlay.className = "scan-overlay hidden";
   overlay.innerHTML = `
     <div class="scan-box">
-      <div class="scan-view"><video playsinline muted></video><div id="h5reader"></div><div class="scan-line"></div></div>
+      <div class="scan-title hidden"></div>
+      <div class="scan-view"><video playsinline muted></video><div id="h5reader"></div><div class="scan-line"></div>
+        <button type="button" class="scan-torch hidden" aria-label="Vaku">Vaku</button></div>
       <button type="button" class="btn btn-ghost scan-cancel">Mégse</button>
     </div>`;
   document.body.appendChild(overlay);
   video = overlay.querySelector("video");
   overlay.querySelector(".scan-cancel").addEventListener("click", () => finish(null));
+  torchBtn = overlay.querySelector(".scan-torch");
+  titleEl = overlay.querySelector(".scan-title");
 }
 
 function loadScript(src) {
@@ -352,17 +357,63 @@ export async function scanImageForTest(canvas, budget = 3500) {
   return decodeFrame(canvas, canvas.width, canvas.height, decoder, () => true, budget);
 }
 
-/** Folyamatos fókusz; ha a kamera hardveres nagyítást tud, a lépcsőit a háttérben végigjárja. */
+/** Folyamatos fókusz, hardveres nagyítás lépcsői és vaku (ha a kamera tudja; iPhone-on/Safariban nincs vaku). */
 function setupTrack() {
   const t = stream?.getVideoTracks()[0];
-  if (!t?.getCapabilities) return null;
+  const out = { nextZoom: null, torch: null, track: t };
+  if (!t?.getCapabilities) return out;
   const caps = t.getCapabilities();
   if (caps.focusMode?.includes?.("continuous")) t.applyConstraints({ advanced: [{ focusMode: "continuous" }] }).catch(() => {});
-  if (!(caps.zoom && caps.zoom.max > caps.zoom.min)) return null;
-  const { min, max } = caps.zoom;
-  const steps = [1, 1.6, 2.5, 4].map((m) => Math.min(max, min * m)).filter((v, i, a) => a.indexOf(v) === i);
-  let i = 0;
-  return () => { i = (i + 1) % steps.length; t.applyConstraints({ advanced: [{ zoom: steps[i] }] }).catch(() => {}); };
+  if (caps.torch) {
+    let on = false, manual = false;
+    const set = (v) => { on = v; t.applyConstraints({ advanced: [{ torch: v }] }).catch(() => {}); torchBtn.classList.toggle("on", v); };
+    torchBtn.classList.remove("hidden");
+    torchBtn.onclick = () => { manual = true; set(!on); };
+    out.torch = { auto: (dark) => { if (!manual && dark && !on) set(true); } };
+  }
+  if (caps.zoom && caps.zoom.max > caps.zoom.min) {
+    const { min, max } = caps.zoom;
+    const steps = [1, 1.6, 2.5, 4].map((m) => Math.min(max, min * m)).filter((v, i, a) => a.indexOf(v) === i);
+    let i = 0;
+    out.nextZoom = () => { i = (i + 1) % steps.length; t.applyConstraints({ advanced: [{ zoom: steps[i] }] }).catch(() => {}); };
+  }
+  return out;
+}
+
+/** Élesség (Laplace-szórás) és átlagos fényesség egy kicsinyített képkockából. */
+function frameStats(src, sw, sh) {
+  const W = 160, H = Math.max(8, Math.round(sh * W / sw));
+  const c = frameStats.c || (frameStats.c = document.createElement("canvas"));
+  c.width = W; c.height = H;
+  const g = c.getContext("2d", { willReadFrequently: true });
+  g.drawImage(src, 0, 0, W, H);
+  const d = g.getImageData(0, 0, W, H).data, y = new Float32Array(W * H);
+  let mean = 0;
+  for (let i = 0; i < W * H; i++) { y[i] = d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11; mean += y[i]; }
+  mean /= W * H;
+  let acc = 0, n = 0;
+  for (let r = 1; r < H - 1; r++) for (let q = 1; q < W - 1; q++) {
+    const k = r * W + q, l = 4 * y[k] - y[k - 1] - y[k + 1] - y[k - W] - y[k + W]; acc += l * l; n++;
+  }
+  return { sharp: acc / n, mean };
+}
+
+function snapshot() {
+  const c = document.createElement("canvas");
+  c.width = video.videoWidth; c.height = video.videoHeight;
+  c.getContext("2d").drawImage(video, 0, 0);
+  return c;
+}
+
+/** Éles állókép a kamerától (ha a böngésző tudja: Chrome Android); egyébként null. */
+async function stillPhoto(track) {
+  if (!track || !window.ImageCapture) return null;
+  try {
+    const bmp = await new window.ImageCapture(track).takePhoto().then((b) => createImageBitmap(b));
+    const c = document.createElement("canvas"); c.width = bmp.width; c.height = bmp.height;
+    c.getContext("2d").drawImage(bmp, 0, 0);
+    return c;
+  } catch { return null; }
 }
 
 async function getStream() {
@@ -374,22 +425,43 @@ async function getStream() {
   }
 }
 
-async function startCamera() {
+async function startCamera(mode) {
   video.style.display = "block";
   overlay.querySelector("#h5reader").style.display = "none";
   stream = await getStream();
   video.srcObject = stream;
   await video.play();
-  decoder = decoder || await makeDecoder();
-  const nextZoom = setupTrack();
-  let miss = 0;
+  if (mode === "code") decoder = decoder || await makeDecoder();
+  const trk = setupTrack();
+  let miss = 0, best = 0, skipped = 0, dark = 0, lastStill = performance.now(), seen = null;
   const alive = () => !!resolveFn;
   const loop = async () => {
     while (alive()) {
       if (video.readyState >= 2 && video.videoWidth) {
-        const t = await decodeFrame(video, video.videoWidth, video.videoHeight, decoder, alive);
-        if (t) return finish(t);
-        if (nextZoom && ++miss % 2 === 0) nextZoom();
+        const snap = snapshot();
+        const st = frameStats(snap, snap.width, snap.height);
+        dark = st.mean < 55 ? dark + 1 : 0;
+        if (dark >= 3) trk.torch?.auto(true);
+        best = Math.max(best * 0.97, st.sharp);
+        if (st.sharp < 0.5 * best && skipped < 3) { skipped++; await new Promise((r) => setTimeout(r, 80)); continue; }   // életlen kocka: kihagyjuk
+        skipped = 0;
+        let frames = [snap];
+        if (performance.now() - lastStill > 4000) {           // egy ideje nincs találat: éles állókép a kamerától
+          lastStill = performance.now();
+          const still = await stillPhoto(trk.track);
+          if (still) frames = [still, snap];
+        }
+        for (const f of frames) {
+          if (mode === "code") {
+            const t = await decodeFrame(f, f.width, f.height, decoder, alive);
+            if (t) { lastFrame = f; return finish(t); }
+          } else {
+            const r = await readExpiry(f, f.width, f.height).catch(() => null);
+            if (r?.date) { if (seen === r.date) return finish({ date: r.date }); seen = r.date; }   // kétszer ugyanaz: elfogadjuk
+          }
+          if (!alive()) return;
+        }
+        if (trk.nextZoom && ++miss % 2 === 0) trk.nextZoom();
       }
       await new Promise((r) => setTimeout(r, 120));
     }
@@ -410,19 +482,33 @@ function cameraError(e) {
   return new Error(msg);
 }
 
-/** Megnyitja a kamerát; a beolvasott kódot (vagy null-t) adja vissza. */
-export async function scanBarcode() {
+async function openScanner(mode, title) {
   ensureOverlay();
   if (!window.isSecureContext) {
     throw new Error("A kamerához HTTPS vagy localhost kell (lásd README).");
   }
+  titleEl.textContent = title || ""; titleEl.classList.toggle("hidden", !title);
+  torchBtn.classList.add("hidden"); torchBtn.classList.remove("on");
+  lastFrame = null;
   overlay.classList.remove("hidden");
   const p = new Promise((res) => { resolveFn = res; });
   try {
-    await startCamera();
+    await startCamera(mode);
   } catch (e) {
     await finish(null);
     throw cameraError(e);
   }
   return p;
 }
+
+/** Megnyitja a kamerát; a beolvasott kódot (vagy null-t) adja vissza. */
+export function scanBarcode() { return openScanner("code"); }
+
+/** Megnyitja a kamerát a csomagolásra nyomtatott lejárat olvasásához; "YYYY-MM-DD" vagy null. */
+export async function scanExpiry() {
+  const r = await openScanner("expiry", "Lejárat");
+  return r?.date || null;
+}
+
+/** A legutóbbi sikeres vonalkód-olvasás képkockája (a lejárat háttérben történő kereséséhez). */
+export function takeLastFrame() { const f = lastFrame; lastFrame = null; return f; }
