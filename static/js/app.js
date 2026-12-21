@@ -108,6 +108,7 @@ function show(view) {
   $$(".tab").forEach((t) => { const on = t.dataset.tab === tab; t.classList.toggle("active", on); t.setAttribute("aria-selected", on); });
   $(".seg-indicator").style.transform = `translateX(${TAB_INDEX[tab] * 100}%)`;
   window.scrollTo({ top: 0, behavior: "instant" });
+  if (view === "home") loadToday();
   if (view === "home") setTimeout(() => $("#manualCode").focus({ preventScroll: true }), 60);
   if (view === "log") loadLog();
   if (view === "admin") openGate("admin", () => renderProdList());
@@ -426,6 +427,28 @@ $("#xPrint").addEventListener("click", async () => {
 // ---------------------------------------------------------------------------
 // Napló
 // ---------------------------------------------------------------------------
+/** Közelgő / lejárt határidő: 3 órán belül „hamarosan”, utána „lejárt”. */
+function dueState(iso) {
+  const mins = Math.round((new Date(iso) - Date.now()) / 60000);
+  if (mins <= 0) return { cls: "expired", text: "Lejárt" };
+  if (mins <= 180) return { cls: "soon", text: mins >= 60 ? `${Math.floor(mins / 60)} ó ${mins % 60} p` : `${mins} perc` };
+  return null;
+}
+const logRow = (l) => { const ds = dueState(l.consume_until); return `
+      <div class="row${ds ? ` due-${ds.cls}` : ""}">
+        <span class="code">#${esc(l.thaw_code)}</span>
+        <span class="grow"><b>${esc(l.product_name)}${l.quantity > 1 ? `<span class="badge">${l.quantity} db</span>` : ""}</b>
+          <span class="meta">Kivéve ${fmtShort(l.removed_at)} · kiolvad ${fmtShort(l.thawed_at)}</span><br>
+          <span class="meta">Fogy.: <span class="due-txt">${fmtFull(l.consume_until)}</span>${ds ? `<span class="due-chip ${ds.cls}">${ds.text}</span>` : ""}${l.factory_expiry ? ` · gyári: ${esc(l.factory_expiry.replaceAll("-", "."))}.` : ""}</span></span>
+        <button type="button" class="icon-btn" data-reprint="${l.id}" aria-label="Újranyomtatás: ${esc(l.product_name)} #${esc(l.thaw_code)}"><svg class="ico"><use href="#i-print"/></svg></button>
+      </div>`; };
+async function loadToday() {
+  try {
+    state.todayLogs = await api("/api/logs/today");
+    $("#todayHead").classList.toggle("hidden", !state.todayLogs.length);
+    $("#todayList").innerHTML = state.todayLogs.map(logRow).join("");
+  } catch { /* a főképernyő enélkül is használható */ }
+}
 async function loadLog() {
   if (!$("#logDay").value) $("#logDay").value = todayIso();
   if (!$("#exportMonth").value) $("#exportMonth").value = todayIso().slice(0, 7);
@@ -433,14 +456,7 @@ async function loadLog() {
   try {
     const logs = await api(`/api/logs?day=${$("#logDay").value}`);
     state.logs = logs;
-    $("#logList").innerHTML = logs.length ? logs.map((l) => `
-      <div class="row">
-        <span class="code">#${esc(l.thaw_code)}</span>
-        <span class="grow"><b>${esc(l.product_name)}${l.quantity > 1 ? `<span class="badge">${l.quantity} db</span>` : ""}</b>
-          <span class="meta">Kivéve ${fmtShort(l.removed_at)} · kiolvad ${fmtShort(l.thawed_at)}</span><br>
-          <span class="meta">Fogy.: <span class="due-txt">${fmtFull(l.consume_until)}</span>${l.factory_expiry ? ` · gyári: ${esc(l.factory_expiry.replaceAll("-", "."))}.` : ""}</span></span>
-        <button type="button" class="icon-btn" data-reprint="${l.id}" aria-label="Újranyomtatás: ${esc(l.product_name)} #${esc(l.thaw_code)}"><svg class="ico"><use href="#i-print"/></svg></button>
-      </div>`).join("") : `<div class="empty">Nincs kiolvasztás ezen a napon.</div>`;
+    $("#logList").innerHTML = logs.length ? logs.map(logRow).join("") : `<div class="empty">Nincs kiolvasztás ezen a napon.</div>`;
     const docs = await api("/api/documents");
     $("#docFiles").innerHTML = docs.files.slice(0, 8).map((f) =>
       `<a class="row" href="/api/documents/file/${encodeURIComponent(f.name)}" download>
@@ -466,10 +482,10 @@ for (const id of ["#dlDocx", "#dlXlsx"]) {
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   });
 }
-$("#logList").addEventListener("click", async (e) => {
+[$("#logList"), $("#todayList")].forEach((list) => list.addEventListener("click", async (e) => {
   const b = e.target.closest("[data-reprint]");
   if (!b) return;
-  const l = state.logs.find((x) => x.id === Number(b.dataset.reprint));
+  const l = [...state.logs, ...(state.todayLogs || [])].find((x) => x.id === Number(b.dataset.reprint));
   try {
     await ensurePrinterReady();
     b.disabled = true;
@@ -477,7 +493,7 @@ $("#logList").addEventListener("click", async (e) => {
     else toast("A nyomtatás ki van kapcsolva.", "err");
   } catch (err) { if (err.name !== "NotFoundError") toast(err.message, "err"); }
   b.disabled = false;
-});
+}));
 $("#rebuildBtn").addEventListener("click", async () => {
   const m = $("#exportMonth").value;
   if (!confirm(`A(z) ${m} havi napló újraépül az adatbázisból (az előző a backup mappába kerül). Folytatod?`)) return;
@@ -620,6 +636,9 @@ $("#tplFile").addEventListener("change", async (e) => {
   } catch (err) { toast(err.message, "err"); }
   e.target.value = "";
 });
+
+// a „hamarosan / lejárt” jelzések percenként frissülnek
+setInterval(() => { if (state.view === "home" && !document.hidden) loadToday(); }, 60000);
 
 // ---------------------------------------------------------------------------
 // Indulás

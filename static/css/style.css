@@ -492,3 +492,13 @@ h2 { font-weight: 800; font-size: 1.5rem; letter-spacing: -.02em; }
 }
 .tab { font-size: .9rem; padding: 0 2px; white-space: nowrap; }
 @media (max-width: 400px) { .tab { font-size: .8rem; } }
+
+/* közelgő és lejárt határidők */
+.due-chip { display: inline-block; margin-left: 8px; padding: 1px 9px; border-radius: 99px; font-size: .8rem; font-weight: 800; vertical-align: 1px; }
+.due-chip.soon { background: var(--due); color: #0a0a0a; }
+.due-chip.expired { background: var(--danger); color: #fff; }
+.row.due-soon { border-left: 8px solid var(--due); }
+.row.due-expired { border-left: 8px solid var(--danger); }
+.due-chip.soon { animation: nudge 2.4s ease-in-out infinite; }
+@keyframes nudge { 0%, 100% { transform: none; } 50% { transform: scale(1.06); } }
+@media (prefers-reduced-motion: reduce) { .due-chip.soon { animation: none; } }
