@@ -304,8 +304,9 @@ input[type=range] { accent-color: var(--ink); width: 100%; min-height: 36px; }
 .toast.show .check-path { stroke-dasharray: 24; stroke-dashoffset: 24; animation: draw .4s .15s var(--ease) forwards; }
 @keyframes draw { to { stroke-dashoffset: 0; } }
 
-.shake { animation: shake .35s; }
-@keyframes shake { 20%, 60% { transform: translateX(-6px); } 40%, 80% { transform: translateX(6px); } }
+.shake { animation: shake .45s; }
+@keyframes shake { 15% { transform: translateX(-8px); } 30% { transform: translateX(7px); } 45% { transform: translateX(-5px); } 60% { transform: translateX(3px); } 75% { transform: translateX(-2px); } }
+.input.invalid { border-color: var(--danger); box-shadow: 0 0 0 4px color-mix(in srgb, var(--danger) 18%, transparent); }
 
 /* ---------- kamera ---------- */
 .scan-overlay { position: fixed; inset: 0; z-index: 70; background: #0d0f11; display: flex; align-items: center; justify-content: center; animation: viewIn .25s var(--ease); }
@@ -388,3 +389,13 @@ input[type=range] { accent-color: var(--ink); width: 100%; min-height: 36px; }
 
 .brand:active { transform: scale(.97); opacity: .8; }
 @media (max-width: 400px) { .tab { font-size: .88rem; } }
+
+/* mikroanimációk: számjegy-beugrás, ikoncsere, matrica-dőlés */
+.pop { display: inline-block; animation: pop .32s var(--d, 0ms) var(--ease) both; }
+@keyframes pop { from { opacity: 0; transform: translateY(.45em) scale(.8); filter: blur(3px); } to { opacity: 1; transform: none; filter: none; } }
+.btn .ico { transition: transform .16s ease-in, opacity .16s ease-in, filter .16s ease-in; }
+.btn .ico.swap-out { opacity: 0; transform: scale(.4); filter: blur(4px); }
+.btn .ico.swap-in { animation: iconIn .26s var(--ease); }
+@keyframes iconIn { from { opacity: 0; transform: scale(.4); filter: blur(4px); } to { opacity: 1; transform: none; filter: none; } }
+#cCanvas { transition: transform .25s var(--ease), box-shadow .25s; will-change: transform; }
+@media (prefers-reduced-motion: reduce) { .pop, .btn .ico.swap-in { animation: none !important; } #cCanvas { transform: none !important; } }

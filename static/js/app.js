@@ -47,7 +47,18 @@ function toast(msg, kind = "ok") {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove("show"), kind === "err" ? 6500 : 3200);
 }
-function shake(el) { el.classList.remove("shake"); void el.offsetWidth; el.classList.add("shake"); }
+function shake(el) {
+  el.classList.remove("shake"); void el.offsetWidth; el.classList.add("shake");
+  if (el.matches?.(".input")) { el.classList.add("invalid"); el.addEventListener("input", () => el.classList.remove("invalid"), { once: true }); }
+}
+function setNum(el, text) {
+  text = String(text);
+  const old = el.dataset.v || "";
+  el.dataset.v = text;
+  if (reduceMotion || !old || old === text) { el.textContent = text; return; }
+  el.innerHTML = [...text].map((ch, i) => (ch !== old[i] || text.length !== old.length)
+    ? `<span class="pop" style="--d:${i * 35}ms">${esc(ch)}</span>` : esc(ch)).join("");
+}
 function bump(el) { el.classList.remove("bump"); void el.offsetWidth; el.classList.add("bump"); }
 
 const MONTHS = ["jan.", "febr.", "márc.", "ápr.", "máj.", "jún.", "júl.", "aug.", "szept.", "okt.", "nov.", "dec."];
@@ -156,6 +167,14 @@ async function printLines(lines, qty, onProgress = () => {}) {
   return true;
 }
 
+function swapIcon(btn, id) {
+  const use = $("use", btn);
+  if (!use || use.getAttribute("href") === id) return;
+  const svg = use.closest("svg");
+  if (reduceMotion) { use.setAttribute("href", id); return; }
+  svg.classList.add("swap-out");
+  setTimeout(() => { use.setAttribute("href", id); svg.classList.remove("swap-out"); svg.classList.add("swap-in"); setTimeout(() => svg.classList.remove("swap-in"), 260); }, 140);
+}
 function setBtnProgress(btn, p, text) {
   $(".progress", btn).style.width = `${Math.round(p * 100)}%`;
   if (text) $(".btn-text", btn).textContent = text;
@@ -217,7 +236,7 @@ async function openConfirm(product, { barcode = null, factoryExpiry = null } = {
   $("#cConsume").textContent = fmtShort(preview.consume_until);
   $("#cExpiry").value = factoryExpiry || "";
   $("#cExpReq").classList.toggle("hidden", !product.require_factory_expiry);
-  $("#cQty").textContent = "1";
+  $("#cQty").textContent = "1"; $("#cQty").dataset.v = "1";
   $("#cLinesEdit").classList.add("hidden");
   $("#view-confirm .printer-stage").classList.remove("printing");
   resetSaveBtn();
@@ -225,8 +244,16 @@ async function openConfirm(product, { barcode = null, factoryExpiry = null } = {
   drawConfirm();
 }
 function drawConfirm() { renderLabel($("#cCanvas"), state.confirm.labelLines, state.settings); }
-function resetSaveBtn() { const b = $("#cSave"); b.disabled = false; setBtnProgress(b, 0, "Mentés és nyomtatás"); }
+function resetSaveBtn() { const b = $("#cSave"); b.disabled = false; $("use", b).setAttribute("href", "#i-print"); setBtnProgress(b, 0, "Mentés és nyomtatás"); }
 
+if (!reduceMotion && matchMedia("(hover: hover)").matches) {
+  const cv = $("#cCanvas");
+  cv.addEventListener("pointermove", (e) => {
+    const r = cv.getBoundingClientRect(), x = (e.clientX - r.left) / r.width - .5, y = (e.clientY - r.top) / r.height - .5;
+    cv.style.transform = `perspective(700px) rotateX(${(-y * 8).toFixed(2)}deg) rotateY(${(x * 10).toFixed(2)}deg)`;
+  });
+  cv.addEventListener("pointerleave", () => { cv.style.transform = ""; });
+}
 $("#cRename").addEventListener("click", () => {
   const i = $("#cNameInput"); i.classList.toggle("hidden"); if (!i.classList.contains("hidden")) { i.focus(); i.select(); }
 });
@@ -251,7 +278,7 @@ $("#cLinesReset").addEventListener("click", () => {
 });
 $$("[data-qty]").forEach((b) => b.addEventListener("click", () => {
   state.confirm.qty = Math.max(1, Math.min(99, state.confirm.qty + Number(b.dataset.qty)));
-  $("#cQty").textContent = state.confirm.qty; bump($("#cQty"));
+  setNum($("#cQty"), state.confirm.qty);
 }));
 
 $("#cSave").addEventListener("click", async () => {
@@ -292,7 +319,7 @@ $("#cSave").addEventListener("click", async () => {
   if (printErr) {
     toast(`#${res.log.thaw_code} mentve, de nem nyomtatott: ${printErr.message}${docErr}`, "err");
   } else {
-    setBtnProgress(btn, 1, printed ? "Kinyomtatva" : "Mentve");
+    setBtnProgress(btn, 1, printed ? "Kinyomtatva" : "Mentve"); swapIcon(btn, "#i-check");
     toast(`${res.log.product_name} #${res.log.thaw_code} ${printed ? "mentve és kinyomtatva" : "mentve"}.${docErr}`, docErr ? "err" : "ok");
     if (!reduceMotion) await sleep(700);
   }
@@ -373,14 +400,14 @@ $("#learnForm").addEventListener("submit", async (e) => {
 const customLines = () => [$("#xL1").value, $("#xL2").value, $("#xL3").value];
 const drawCustom = () => renderLabel($("#xCanvas"), customLines(), state.settings);
 $("#customBtn").addEventListener("click", () => {
-  state.customQty = 1; $("#xQty").textContent = "1";
+  state.customQty = 1; $("#xQty").textContent = "1"; $("#xQty").dataset.v = "1";
   setBtnProgress($("#xPrint"), 0, "Nyomtatás");
   show("custom"); drawCustom(); setTimeout(() => $("#xL1").focus(), 60);
 });
 ["#xL1", "#xL2", "#xL3"].forEach((s) => $(s).addEventListener("input", drawCustom));
 $$("[data-xqty]").forEach((b) => b.addEventListener("click", () => {
   state.customQty = Math.max(1, Math.min(99, state.customQty + Number(b.dataset.xqty)));
-  $("#xQty").textContent = state.customQty; bump($("#xQty"));
+  setNum($("#xQty"), state.customQty);
 }));
 $("#xPrint").addEventListener("click", async () => {
   const btn = $("#xPrint");
