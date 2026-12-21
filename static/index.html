@@ -3,8 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#ffffff">
-  <title>Kiolvasztás</title>
+  <meta name="theme-color" content="#f5f7f9" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f1317" media="(prefers-color-scheme: dark)">
+  <meta name="color-scheme" content="light dark">
+  <title>Frost to Shelf</title>
   <link rel="icon" href="/static/img/brand/logo-badge-positive.svg" type="image/svg+xml">
   <link rel="manifest" href="/static/manifest.webmanifest">
   <link rel="stylesheet" href="/static/css/style.css">
@@ -24,41 +26,48 @@
 </svg>
 
 <header class="topbar">
-  <div class="brand"><img src="/static/img/brand/logo-mark-positive.svg" alt="" class="brand-mark"><span>Kiolvasztás</span></div>
+  <button type="button" class="brand js-home" aria-label="Főmenü"><picture><source srcset="/static/img/brand/logo-mark-negative.svg" media="(prefers-color-scheme: dark)"><img src="/static/img/brand/logo-mark-positive.svg" alt="" class="brand-mark"></picture><span>Frost to Shelf</span></button>
   <button id="printerBtn" type="button" class="printer-pill" data-state="off">
     <span class="dot"></span><span class="label">Nyomtató</span>
   </button>
 </header>
 
+<button id="updateBar" type="button" class="update-bar hidden">Új verzió érhető el – koppints a frissítéshez</button>
+<div id="offlineBar" class="offline-bar hidden" role="alert">Nincs kapcsolat a szerverrel</div>
+
 <nav class="seg-nav" role="tablist" aria-label="Fő menü">
   <span class="seg-indicator" aria-hidden="true"></span>
-  <button type="button" data-tab="home" class="tab active" role="tab">Kiolvasztás</button>
-  <button type="button" data-tab="log" class="tab" role="tab">Napló</button>
-  <button type="button" data-tab="admin" class="tab" role="tab">Termékek</button>
+  <button type="button" id="tab-home" data-tab="home" class="tab active" role="tab" aria-selected="true" aria-controls="view-home" tabindex="0">Kiolvasztás</button>
+  <button type="button" id="tab-log" data-tab="log" class="tab" role="tab" aria-selected="false" aria-controls="view-log" tabindex="-1">Napló</button>
+  <button type="button" id="tab-admin" data-tab="admin" class="tab" role="tab" aria-selected="false" aria-controls="view-admin" tabindex="-1">Termékek</button>
+  <button type="button" id="tab-settings" data-tab="settings" class="tab" role="tab" aria-selected="false" aria-controls="view-settings" tabindex="-1">Beállítások</button>
 </nav>
 
 <main>
   <!-- ======================= FŐKÉPERNYŐ ======================= -->
-  <section id="view-home" class="view">
+  <section id="view-home" class="view" role="tabpanel" aria-labelledby="tab-home">
     <button id="scanBtn" type="button" class="scan-hero">
       <svg class="ico"><use href="#i-scan"/></svg>
       <span class="scan-title">Vonalkód beolvasása</span>
-      <span class="scan-sub">Kamera – vagy olvasd be a kézi olvasóval</span>
+      <span class="scan-sub">Kamerával vagy kézi olvasóval</span>
     </button>
     <form id="manualForm" class="manual" autocomplete="off">
-      <input id="manualCode" inputmode="numeric" placeholder="Vonalkód kézzel" aria-label="Vonalkód kézzel">
+      <input id="manualCode" class="input" inputmode="numeric" placeholder="Vonalkód kézzel" aria-label="Vonalkód kézzel">
       <button type="submit" class="btn btn-quiet">Keresés</button>
     </form>
 
     <div class="section-head"><h2>Mit veszel ki?</h2></div>
     <div id="quickGrid" class="tiles"></div>
-    <button id="customBtn" type="button" class="btn btn-quiet wide"><svg class="ico"><use href="#i-pen"/></svg>Egyedi matrica, napló nélkül</button>
+    <button id="customBtn" type="button" class="btn btn-quiet wide"><svg class="ico"><use href="#i-pen"/></svg>Egyedi matrica</button>
+
+    <div class="section-head" id="todayHead"><h2>Pulton</h2></div>
+    <div id="todayList" class="rows"></div>
   </section>
 
   <!-- ======================= MEGERŐSÍTÉS ======================= -->
-  <section id="view-confirm" class="view hidden">
+  <section id="view-confirm" class="view hidden" role="tabpanel" aria-labelledby="tab-home">
     <button type="button" class="back js-back"><svg class="ico"><use href="#i-back"/></svg>Vissza</button>
-    <div class="panel">
+    <div class="panel c-head">
       <div class="title-row">
         <div>
           <h2 id="cName" class="product-title">–</h2>
@@ -66,8 +75,27 @@
         </div>
         <button id="cRename" type="button" class="icon-btn" aria-label="Név átírása ehhez a kiolvasztáshoz"><svg class="ico"><use href="#i-pen"/></svg></button>
       </div>
-      <input id="cNameInput" class="input hidden" maxlength="100" aria-label="Termék neve ehhez a kiolvasztáshoz">
+      <input id="cNameInput" class="input hidden" maxlength="100" aria-label="Termék neve ehhez a kiolvasztáshoz" aria-describedby="cNameErr">
+      <p id="cNameErr" class="hint name-err hidden" role="alert">A név nem tartalmazhat dátumot.</p>
+    </div>
 
+    <div class="printer-stage">
+      <div class="slot" aria-hidden="true"></div>
+      <div class="sticker-wrap">
+        <canvas id="cCanvas" class="sticker" title="Koppints a szöveg átírásához"></canvas>
+      </div>
+      <p class="hint">Koppints a matricára a szerkesztéshez</p>
+      <div id="cLinesEdit" class="lines-edit hidden">
+        <input class="input" data-line="0" maxlength="40" aria-label="1. sor">
+        <input class="input" data-line="1" maxlength="40" aria-label="2. sor">
+        <input class="input" data-line="2" maxlength="40" placeholder="3. sor (nem kötelező)" aria-label="3. sor">
+        <input class="input" data-line="3" maxlength="40" placeholder="4. sor (nem kötelező)" aria-label="4. sor">
+        <small id="cLinesNote" class="muted hidden">A határidő nem írható át.</small>
+        <button id="cLinesReset" type="button" class="btn btn-quiet btn-sm">Eredeti szöveg</button>
+      </div>
+    </div>
+
+    <div class="panel c-info">
       <ol class="timeline" aria-label="Időpontok">
         <li><span class="t-label">Kivétel</span><span id="cRemoved" class="t-time">–</span></li>
         <li><span class="t-label">Kiolvad</span><span id="cThawed" class="t-time">–</span></li>
@@ -77,21 +105,8 @@
       <label class="field">
         <span>Gyári lejárat <em id="cExpReq" class="req hidden">kötelező</em></span>
         <input id="cExpiry" type="date" class="input">
+        <small id="cExpWarn" class="muted hidden">A gyári lejáratot nem sikerült biztosan kiolvasni – ellenőrizd.</small>
       </label>
-    </div>
-
-    <div class="printer-stage">
-      <div class="slot" aria-hidden="true"></div>
-      <div class="sticker-wrap">
-        <canvas id="cCanvas" class="sticker" title="Koppints a szöveg átírásához"></canvas>
-      </div>
-      <p class="hint">Koppints a matricára, ha más szöveg kell rá</p>
-      <div id="cLinesEdit" class="lines-edit hidden">
-        <input class="input" data-line="0" maxlength="40" aria-label="1. sor">
-        <input class="input" data-line="1" maxlength="40" aria-label="2. sor">
-        <input class="input" data-line="2" maxlength="40" placeholder="3. sor (nem kötelező)" aria-label="3. sor">
-        <button id="cLinesReset" type="button" class="btn btn-quiet btn-sm">Eredeti szöveg</button>
-      </div>
     </div>
 
     <div class="action-bar">
@@ -108,21 +123,21 @@
   </section>
 
   <!-- ======================= ÚJ VONALKÓD ======================= -->
-  <section id="view-learn" class="view hidden">
+  <section id="view-learn" class="view hidden" role="tabpanel" aria-labelledby="tab-home">
     <button type="button" class="back js-back"><svg class="ico"><use href="#i-back"/></svg>Vissza</button>
     <div class="panel">
       <h2>Új vonalkód</h2>
-      <p class="muted">Ezt a terméket még nem ismeri a rendszer. Add meg a nevét és az idejeit, utána rögtön folytathatod a kiolvasztást.</p>
+      <p class="muted">Ismeretlen termék. Add meg az adatait, aztán mehet a kiolvasztás.</p>
       <form id="learnForm" class="form-grid"></form>
     </div>
   </section>
 
   <!-- ======================= EGYEDI MATRICA ======================= -->
-  <section id="view-custom" class="view hidden">
+  <section id="view-custom" class="view hidden" role="tabpanel" aria-labelledby="tab-home">
     <button type="button" class="back js-back"><svg class="ico"><use href="#i-back"/></svg>Vissza</button>
     <div class="panel">
       <h2>Egyedi matrica</h2>
-      <p class="muted">Szabad szöveg, a naplóba nem kerül be.</p>
+      <p class="muted">Szabad szöveg, naplózás nélkül.</p>
       <input id="xL1" class="input" maxlength="40" placeholder="1. sor">
       <input id="xL2" class="input" maxlength="40" placeholder="2. sor (nem kötelező)">
       <input id="xL3" class="input" maxlength="40" placeholder="3. sor (nem kötelező)">
@@ -142,65 +157,72 @@
   </section>
 
   <!-- ======================= NAPLÓ ======================= -->
-  <section id="view-log" class="view hidden">
+  <section id="view-log" class="view hidden" role="tabpanel" aria-labelledby="tab-log">
     <div class="section-head">
       <h2>Kiolvasztások</h2>
       <input id="logDay" type="date" class="input input-compact" aria-label="Nap">
     </div>
     <div id="logList" class="rows"></div>
 
+    <details class="panel" id="customLog"><summary>Egyedi matricák</summary><div id="customLogList" class="rows rows-compact"></div></details>
+
     <div class="panel">
-      <div class="section-head"><h2>Havi napló letöltése</h2>
+      <div class="section-head"><h2>Havi napló</h2>
         <input id="exportMonth" type="month" class="input input-compact" aria-label="Hónap"></div>
       <div class="row-wrap">
         <a id="dlDocx" class="btn btn-quiet" href="#"><svg class="ico"><use href="#i-down"/></svg>Word (.docx)</a>
         <a id="dlXlsx" class="btn btn-quiet" href="#"><svg class="ico"><use href="#i-down"/></svg>Excel (.xlsx)</a>
-        <button id="rebuildBtn" type="button" class="btn btn-ghost btn-sm">Napló újraépítése</button>
       </div>
       <div id="docFiles" class="rows rows-compact"></div>
+      <div class="danger-zone"><button id="rebuildBtn" type="button" class="btn btn-danger btn-sm">Napló újraépítése</button></div>
     </div>
   </section>
 
   <!-- ======================= ADMIN ======================= -->
-  <section id="view-admin" class="view hidden">
+  <section id="view-admin" class="view hidden" role="tabpanel" aria-labelledby="tab-admin">
     <div id="adminLock" class="panel lock hidden">
       <svg class="ico ico-lg"><use href="#i-lock"/></svg>
       <h2>Vezetői belépés</h2>
-      <input id="pinInput" type="password" inputmode="numeric" class="input pin" placeholder="PIN-kód" aria-label="PIN-kód">
-      <button id="pinBtn" type="button" class="btn btn-primary wide">Belépés</button>
+      <input type="password" inputmode="numeric" class="input pin js-pin" placeholder="PIN-kód" aria-label="PIN-kód">
+      <button type="button" class="btn btn-primary wide js-pin-ok">Belépés</button>
     </div>
 
-    <div id="adminBody">
-      <div class="subtabs" role="tablist">
-        <button type="button" class="subtab active" data-sub="products">Terméklista</button>
-        <button type="button" class="subtab" data-sub="settings">Beállítások</button>
-      </div>
-
+    <div id="adminBody" class="hidden">
       <div id="sub-products">
         <div class="toolbar">
-          <input id="prodSearch" class="input grow" placeholder="Keresés név, vonalkód vagy kategória szerint" aria-label="Keresés">
+          <input id="prodSearch" class="input grow" placeholder="Keresés" aria-label="Keresés">
           <button id="newProdBtn" type="button" class="btn btn-primary"><svg class="ico"><use href="#i-plus"/></svg>Új termék</button>
         </div>
         <div id="prodList" class="rows"></div>
       </div>
 
-      <div id="sub-settings" class="hidden">
-        <form id="settingsForm" class="settings">
+    </div>
+  </section>
+
+  <!-- ======================= BEÁLLÍTÁSOK ======================= -->
+  <section id="view-settings" class="view hidden" role="tabpanel" aria-labelledby="tab-settings">
+    <div id="settingsLock" class="panel lock hidden">
+      <svg class="ico ico-lg"><use href="#i-lock"/></svg>
+      <h2>Vezetői belépés</h2>
+      <input type="password" inputmode="numeric" class="input pin js-pin" placeholder="PIN-kód" aria-label="PIN-kód">
+      <button type="button" class="btn btn-primary wide js-pin-ok">Belépés</button>
+    </div>
+    <div id="settingsBody" class="hidden">
+      <form id="settingsForm" class="settings">
           <fieldset class="panel form-grid">
-            <legend>Idők és sorszám</legend>
+            <legend>Idők</legend>
             <label class="field full"><span>Időpontok kerekítése</span>
               <select name="time_rounding" class="input">
-                <option value="safe">Egész órára – a fogyaszthatóság mindig lefelé (ajánlott)</option>
-                <option value="nearest">Egész órára – mindig a legközelebbi órára</option>
-                <option value="minute">Percre pontosan</option>
+                <option value="safe">Egész órára – a kiolvadás felfelé, a fogyaszthatóság lefelé (ajánlott)</option>
+                <option value="minute">Percre pontos</option>
               </select>
-              <small class="muted">A „lefelé” kerekítés miatt a matricán soha nem szerepel későbbi határidő a valódinál.</small>
+              <small class="muted">Lefelé kerekítve a matricán nem lehet későbbi határidő a valódinál.</small>
             </label>
-            <label class="field full"><span>A sorszám újrakezdése 1-től (minden terméknek saját sorszáma van)</span>
+            <label class="field full"><span>Sorszám újrakezdése (termékenként)</span>
               <select name="seq_reset" class="input">
-                <option value="never">Soha, folyamatosan nő</option>
-                <option value="daily">Minden nap</option>
-                <option value="monthly">Minden hónapban</option>
+                <option value="never">Soha</option>
+                <option value="daily">Naponta</option>
+                <option value="monthly">Havonta</option>
               </select>
             </label>
           </fieldset>
@@ -215,46 +237,57 @@
                 <option value="custom">Egyéni méret</option>
               </select>
             </label>
-            <label class="field"><span>Nyomtatási sötétség (1–5)</span><input name="print_density" class="input" type="number" min="1" max="5"></label>
-            <label class="field"><span>Szélesség (mm)</span><input name="label_width_mm" class="input" type="number" min="10" max="50"></label>
-            <label class="field"><span>Magasság (mm)</span><input name="label_height_mm" class="input" type="number" min="5" max="100"></label>
+            <label class="field"><span>Sötétség (1–5)</span><input name="print_density" class="input" type="number" min="1" max="5"></label>
+            <label class="field"><span>Szélesség (mm)</span><input name="label_width_mm" data-size class="input" type="number" min="10" max="50"></label>
+            <label class="field"><span>Magasság (mm)</span><input name="label_height_mm" data-size class="input" type="number" min="5" max="100"></label>
             <label class="switch"><input type="checkbox" name="label_rotate_180"><span class="track"></span>Fejjel lefelé nyomtatás</label>
-            <label class="switch"><input type="checkbox" name="label_pad_to_head"><span class="track"></span>Középre igazítás a nyomtatófejen</label>
+            <label class="switch"><input type="checkbox" name="label_brand_mark"><span class="track"></span>Márkajel a sarokban</label>
+            <label class="switch"><input type="checkbox" name="label_watermark"><span class="track"></span>Halvány róka-vízjel</label>
+            <label class="switch"><input type="checkbox" name="label_pad_to_head"><span class="track"></span>Középre igazítás</label>
+            <label class="field full"><span>Matricasablon (minden termékre)</span>
+              <textarea name="label_template" class="input" rows="3" maxlength="300" placeholder="#{kod} {nev}&#10;Fogyasztható / Consume by&#10;{fog}"></textarea>
+              <small class="muted">Üresen az alapsablon. Sorok: új sor vagy |. Helyőrzők: {kod} {nev} {kategoria} {fog} {kiolv} {kivet} {gyari} {db}. A termék saját szövege ezt felülírja.</small>
+              <button type="button" id="tplReset" class="btn btn-quiet btn-sm">Alapsablon</button></label>
             <div class="full sample"><canvas id="sCanvas" class="sticker" aria-label="Minta matrica"></canvas></div>
           </fieldset>
 
           <fieldset class="panel form-grid">
             <legend>Nyomtató</legend>
-            <label class="field full"><span>Hogyan csatlakozik?</span>
+            <label class="field full"><span>Csatlakozás módja</span>
               <select name="print_mode" class="input">
-                <option value="bluetooth">Bluetooth a telefonról / tabletről</option>
-                <option value="usb">USB-kábel a szerver géphez</option>
-                <option value="ble_server">Bluetooth a szerver gépről</option>
-                <option value="none">Nincs nyomtatás, csak napló</option>
+                <option value="bluetooth">Bluetooth (telefon / tablet)</option>
+                <option value="usb">USB a szerver gépen</option>
+                <option value="ble_server">Bluetooth a szerver gépen</option>
+                <option value="a4">A4 matricalap (teszt, böngészőből)</option>
+                <option value="none">Nincs nyomtatás</option>
               </select>
             </label>
-            <label class="field"><span>Soros port (USB)</span><select name="serial_port" class="input"><option value="">Válassz portot</option></select></label>
-            <label class="field"><span>Bluetooth-név eleje</span><input name="ble_name" class="input"></label>
+            <label class="field" data-show="a4"><span>Oszlop a lapon</span><input name="a4_cols" class="input" type="number" min="1" max="8" inputmode="numeric"></label>
+            <label class="field" data-show="a4"><span>Sor a lapon</span><input name="a4_rows" class="input" type="number" min="1" max="20" inputmode="numeric"></label>
+            <div class="field full" data-show="a4"><p class="muted">Következő szabad hely: <b id="a4Next">1</b>. <button type="button" id="a4Reset" class="btn btn-quiet btn-sm">Új lap</button></p></div>
+            <label class="field" data-show="usb"><span>Soros port (USB)</span><select name="serial_port" class="input"><option value="">Válassz portot</option></select></label>
+            <label class="field" data-show="bluetooth ble_server"><span>Bluetooth-név</span><input name="ble_name" class="input"></label>
           </fieldset>
 
           <fieldset class="panel form-grid">
             <legend>Hozzáférés és sablonok</legend>
-            <label class="field"><span>Vezetői PIN (üresen hagyva nem változik)</span><input name="admin_pin" class="input" type="password" inputmode="numeric" autocomplete="new-password"></label>
+            <label class="field"><span>Vezetői PIN (üres = nem változik)</span><input name="admin_pin" class="input" type="password" inputmode="numeric" autocomplete="new-password"></label>
+            <label class="switch"><input type="checkbox" name="admin_pin_clear"><span class="track"></span>Vezetői PIN kikapcsolása</label>
+            <label class="switch"><input type="checkbox" name="ask_qty_on_scan"><span class="track"></span>Beolvasás után kérdezze meg a darabszámot</label>
             <label class="switch"><input type="checkbox" name="allow_learning_without_pin"><span class="track"></span>Új vonalkódot bárki felvehet</label>
-            <div class="field full"><span>Word / Excel sablon feltöltése</span>
-              <p class="muted">Alapértelmezett: <b>haccp_sablon.docx</b> és <b>haccp_sablon.xlsx</b>. Termékenkénti sablon pl. <b>kifli.xlsx</b>.</p>
-              <div class="row-wrap"><label class="btn btn-quiet btn-sm file-btn">Sablon kiválasztása…<input id="tplFile" type="file" accept=".docx,.xlsx"></label><span id="tplList" class="muted"></span></div>
+            <div class="field full"><span>Napló-sablon</span>
+              <p class="muted">Alap: <b>haccp_sablon.docx / .xlsx</b>. Termékenként pl. <b>kifli.xlsx</b>.</p>
+              <div class="row-wrap"><label class="btn btn-quiet btn-sm file-btn">Feltöltés…<input id="tplFile" type="file" accept=".docx,.xlsx"></label><span id="tplList" class="muted"></span></div>
             </div>
           </fieldset>
 
           <div class="sticky-save"><button type="submit" class="btn btn-go wide">Beállítások mentése</button></div>
         </form>
-      </div>
     </div>
   </section>
 
   <!-- ======================= TERMÉK SZERKESZTŐ ======================= -->
-  <section id="view-product" class="view hidden">
+  <section id="view-product" class="view hidden" role="tabpanel" aria-labelledby="tab-admin">
     <button type="button" class="back js-back-admin"><svg class="ico"><use href="#i-back"/></svg>Termékek</button>
     <div class="panel">
       <h2 id="pTitle">Termék</h2>

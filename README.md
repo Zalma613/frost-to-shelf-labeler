@@ -8,10 +8,14 @@ Böngészőből használható alkalmazás a kiolvasztások rögzítésére: vona
 - **Vonalkódok:** EAN-8/13, UPC, ITF, Code 128 és GS1-128. GS1 kódból a gyári lejárat automatikusan kiolvasható (AI 17/15). Kamerával vagy USB/Bluetooth vonalkód-olvasóval is működik.
 - **Ismeretlen vonalkód:** azonnal megjelenik az „Új vonalkód!” űrlap. Mentés után a kiolvasztás folytatódik.
 - **Termékenként saját szabály:** kiolvadási óra, fogyaszthatóság napban és/vagy órában, számítási alap (kiolvadástól vagy kivételtől), gyorsgomb, kötelező gyári lejárat, egyedi matricaszöveg és külön sablon.
-- **Sorszám termékenként:** minden terméknek saját futó száma van (a hotdog gyorsabban fogy, mint a wrap). A következő szám a terméknél állítható, az újrakezdés módja (soha / naponta / havonta) a Beállítások alatt.
-- **Egész órás idők:** a matricán és a Word/Excel naplóban egész órák szerepelnek. Alapból a fogyaszthatóság **lefelé** kerekedik, így a matricán soha nem áll későbbi határidő a valódinál. Átállítható „legközelebbi órára” vagy percre pontosra.
-- **Matrica:** bal oldalon a sorszám, jobb oldalon halványan a logó, alatta a fogyaszthatóság, pl. `#4` / `Fog: 2026.12.31. 15:00`. A róka-logó mindig rákerül, fix halványsággal, nincs hozzá beállítás. Cseréje: `static/img/fox.png` felülírása egy átlátszó hátterű fekete logóval.
+- **Sorszám termékenként:** minden terméknek saját futó száma van (a hotdog gyorsabban fogy, mint a wrap). A következő szám a terméknél állítható, az újrakezdés módja (soha / naponta / havonta) a Beállítások fülön.
+- **Egész órás idők:** a matricán és a Word/Excel naplóban egész órák szerepelnek. A kerekítés csak a **matricára** vonatkozik: a kiolvadás felfelé, a fogyaszthatóság lefelé kerekedik, így a matricán soha nem áll későbbi határidő a valódinál. A napló (Word/Excel, adatbázis) a valódi, percre pontos időt tárolja. Átállítható percre pontosra.
+- **Matrica:** bal oldalon a sorszám, a jobb felső sarokban kicsi frost-to-shelf márkajel, a háttérben nagyon halvány róka-vízjel, alatta a fogyaszthatóság, pl. `#4` / kis „Fogyasztható / Consume by” felirat / `2026.12.31. 15:00`. A róka-vízjel és a márkajel a Beállításokban kapcsolható (alapból a márkajel be, a vízjel ki). Cseréje: `static/img/fox.png` felülírása egy átlátszó hátterű fekete logóval.
 - **Napló:** havi `output/haccp_ÉÉÉÉ_HH.docx` és `.xlsx` fájlok, amelyek a sablonból jönnek létre. Lásd: [templates/README.md](templates/README.md).
+- **Pulton lévő tételek:** a főképernyőn a még le nem zárt kiolvasztások, lejárat szerint rendezve (lejárt: piros, 3 órán belül lejáró: sárga). „Elfogyott” / „Kidobva” gombbal zárhatók.
+- **Darabszám-kérdés:** a Beállításokban kapcsolható („Beolvasás után kérdezze meg a darabszámot”, alapból ki). Kikapcsolva a beolvasás közvetlenül a megerősítő képernyőre visz, ahol a léptetővel állítható a darabszám.
+- **Új verzió jelzése:** a szerver a kódja hash-éből verziót számol (`GET /api/version`). Ha frissítés után a nyitott oldal eltérő verziót lát (5 percenként ellenőrzi), „Új verzió érhető el” sáv jelenik meg, koppintásra újratölt. A felület fájljai minden betöltéskor újraellenőrződnek (`no-cache`, ETag).
+- **Egyedi matrica:** csak vezetői PIN-nel nyomtatható, naplózódik, és határidős (dátumos) szöveg nem engedett.
 - **Matrica szerkesztése:** a 2 soros szöveg nyomtatás előtt átírható. Van egyedi matrica mód is, naplózás nélkül.
 - **Halvány logó:** a B1 nem tud szürkét nyomtatni, ezért a halvány hatást ritkított pontminta adja.
 - **Márka:** a `static/img/brand/` mappában vannak a frost-to-shelf-labeler logók (mark, badge, lockup, wordmark).
@@ -46,6 +50,13 @@ python run.py
 Ezután a tablet Chrome böngészőjében nyisd meg a `http://localhost:8000` címet. Localhoston a kamera és a Web Bluetooth HTTPS nélkül is működik.
 > Megjegyzés: Termuxon a `pydantic-core` és a `cryptography` fordítása hosszú lehet. Ha gond van vele, egy kis Windows/Linux gép egyszerűbb és stabilabb megoldás.
 
+### Hálózat és biztonság
+- A szerver alapból a **teljes helyi hálózaton** elérhető (`0.0.0.0`). Aki eléri a gépet, az eléri az alkalmazást is.
+- Ha csak ugyanazon a gépen használod, indítsd így: `python run.py --host 127.0.0.1`.
+- Tableten, másik gépről érve használd a `--https` kapcsolót (lásd lent, `make_cert.py`).
+- **Vezetői PIN:** első indításkor kötelező beállítani (legalább 4 számjegy), ezt a szerver is érvényesíti: amíg nincs PIN, a vezetői végpontok 403-at adnak, és csak a PIN megadása engedett. A PIN hash-elve tárolódik, 5 hibás próba után az IP-t 60 mp-re zárolja (majd duplázódva, legfeljebb 15 percre). A Beállításokban kikapcsolható.
+- PIN kell: termékek módosítása/törlése, beállítások, havi napló letöltése és újraépítése, egyedi matrica nyomtatása.
+
 ### HTTPS (ha a tablet egy másik gépen futó szervert ér el)
 A kamera és a Web Bluetooth csak HTTPS-en vagy `localhost` címen működik.
 ```sh
@@ -54,7 +65,18 @@ python run.py --https
 ```
 Az első megnyitáskor a böngésző figyelmeztet. A „Speciális → Tovább” gombbal mehetsz tovább.
 
-## Nyomtatás (Admin → Beállítások → Nyomtatási mód)
+## Frissítés
+
+Új verzió telepítése után a felület magától jelzi a változást („Új verzió érhető el” sáv). **Ennél a frissítésnél egyszer** viszont minden tableten és telefonon kényszerített újratöltés kell, mert a régi verzió még a `no-cache` fejléc nélkül került a böngésző gyorsítótárába, és az ilyen gépeken a régi JS fut (a frissítési sáv sem jelenik meg):
+
+- **Android Chrome:** menü → Beállítások → Adatvédelem és biztonság → Böngészési adatok törlése → csak a „Gyorsítótárazott képek és fájlok” → Törlés.
+- **Asztali gép:** Ctrl+Shift+R.
+
+Ezután a további frissítéseket a felület jelzi.
+
+## Nyomtatás (Beállítások → Nyomtatás)
+
+**A4 matricalap (csak teszthez, amíg nincs címkenyomtató):** a „Csatlakozás módja” legyen „A4 matricalap”, és add meg az oszlopok és sorok számát (alap: 3×8). A mentés a böngésző nyomtatási ablakát nyitja meg, a matricák rácsban, A4-es lapon vannak (a nyomtatási ablakban a „Méretezés: 100%” / „Margó: nincs” legyen). A program megjegyzi a következő szabad helyet, így részben használt lapot is újra be lehet tenni; a Beállításokban az „Új lap” gomb újrakezdi az elsőtől. A hely böngészőnként tárolódik.
 
 | Mód | Mikor használd |
 | --- | --- |

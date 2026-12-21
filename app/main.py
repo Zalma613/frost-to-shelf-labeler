@@ -1,23 +1,30 @@
 """FastAPI alkalmazás: REST API + statikus frontend."""
 from __future__ import annotations
 
+import hashlib
 import re
 import sqlite3
+import time
+from pathlib import Path
 from contextlib import asynccontextmanager
 from datetime import date, datetime
 from typing import Literal, Optional
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import documents, logic, printer
+from . import db, documents, logic, printer
 from .db import RESOURCE_DIR, DATA_DIR, get_conn, get_settings, init_db, row_to_log, row_to_product
 
 @asynccontextmanager
 async def lifespan(_app):
     init_db()
+    try:
+        flush_pending()
+    except Exception:  # noqa: BLE001 – indítást nem akadályozhatja
+        pass
     yield
 
 
@@ -30,11 +37,36 @@ SAFE_NAME = re.compile(r"^[A-Za-z0-9_\-]{1,60}$")
 # Segédek
 # ---------------------------------------------------------------------------
 
-def require_admin(x_admin_pin: Optional[str] = Header(default=None)) -> None:
+# Hibás PIN-próbák IP-nként (memóriában): 5 hiba után 60 s zárolás, utána duplázódva, legfeljebb 15 perc
+_pin_fails: dict[str, dict] = {}
+PIN_MAX_FAILS, PIN_LOCK_BASE, PIN_LOCK_MAX = 5, 60, 900
+
+
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client else "?"
+
+
+def require_admin(request: Request, x_admin_pin: Optional[str] = Header(default=None)) -> None:
     with get_conn() as conn:
-        pin = get_settings(conn).get("admin_pin") or ""
-    if pin and (x_admin_pin or "") != pin:
-        raise HTTPException(401, "Hibás vagy hiányzó Admin PIN.")
+        s = get_settings(conn)
+    stored = s.get("admin_pin") or ""
+    if not stored:
+        if s.get("pin_setup_done") != "1":
+            raise HTTPException(403, "Előbb állíts be vezetői PIN-t a Beállítások fülön.")
+        return
+    ip, now = _client_ip(request), time.monotonic()
+    st = _pin_fails.setdefault(ip, {"fails": 0, "until": 0.0, "lock": PIN_LOCK_BASE})
+    if st["until"] > now:
+        raise HTTPException(429, f"Túl sok hibás PIN. Próbáld újra {int(st['until'] - now) + 1} mp múlva.")
+    if x_admin_pin and db.verify_pin(x_admin_pin, stored):
+        _pin_fails.pop(ip, None)
+        return
+    if x_admin_pin:                                   # a hiányzó fejlécet nem számoljuk próbálkozásnak
+        st["fails"] += 1
+        if st["fails"] >= PIN_MAX_FAILS:
+            st["until"], st["fails"] = now + st["lock"], 0
+            st["lock"] = min(st["lock"] * 2, PIN_LOCK_MAX)
+    raise HTTPException(401, "Hibás vagy hiányzó Admin PIN.")
 
 
 def _seq_from_row(p: dict, mode: str, when: datetime) -> int:
@@ -91,7 +123,8 @@ class ProductIn(BaseModel):
     custom_label_text: Optional[str] = Field(None, max_length=300)
     template_name: Optional[str] = None
     sort_order: int = 0
-    seq_next: Optional[int] = Field(None, ge=1, le=999999)  # a termék következő sorszáma
+    seq_next: Optional[int] = Field(None, ge=1, le=999999)  # a termék következő sorszáma (csak ha módosították)
+    seq_next_expected: Optional[int] = Field(None, ge=1, le=999999)  # amit a szerkesztő megnyitáskor látott
 
     @field_validator("barcode", "custom_label_text", "template_name", mode="before")
     @classmethod
@@ -121,6 +154,33 @@ class ProductIn(BaseModel):
         return v
 
 
+NAME_DATE_MSG = "A név nem tartalmazhat dátumot vagy időpontot."
+TEMPLATE_DATE_MSG = "A matricasablonba nem írható fix dátum; használd a {fog} / {kiolv} / {kivet} / {gyari} helyőrzőket."
+_PLACEHOLDER = re.compile(r"\{[^{}]*\}")
+
+
+def _no_date_in_name(v: Optional[str]) -> None:
+    if v and logic.looks_like_date(v):
+        raise HTTPException(400, NAME_DATE_MSG)
+
+
+def _no_date_in_template(v: Optional[str]) -> None:
+    """A helyőrzők (`{…}`) nélküli maradék szöveg ne legyen dátumszerű."""
+    if v and logic.looks_like_date(_PLACEHOLDER.sub(" ", v)):
+        raise HTTPException(400, TEMPLATE_DATE_MSG)
+
+
+def _no_foreign_date(lines: list[str], fields: dict) -> None:
+    """Mélységi védelem: a sorokban dátumszerű rész csak a kiszámolt mezőértékekből állhat."""
+    vals = sorted({fields.get(k) for k in ("fog", "kiolv", "kivet", "gyari") if fields.get(k)}, key=len, reverse=True)
+    for l in lines:
+        rest = l
+        for v in vals:
+            rest = rest.replace(v, " ")
+        if logic.looks_like_date(rest):
+            raise HTTPException(400, "A matricára nem kerülhet a számolttól eltérő dátum.")
+
+
 class BarcodeIn(BaseModel):
     code: str = Field(min_length=1, max_length=200)
 
@@ -136,7 +196,11 @@ class ThawIn(BaseModel):
     name_override: Optional[str] = Field(None, max_length=100)
     label_lines: Optional[list[str]] = None
     preview_code: Optional[str] = None
+    preview_fog: Optional[str] = None
     barcode: Optional[str] = None
+
+
+MAX_IMAGE_CHARS = 2 * 1024 * 1024
 
 
 class PrintImageIn(BaseModel):
@@ -153,9 +217,9 @@ class SettingsIn(BaseModel):
 
 
 PUBLIC_SETTING_KEYS = {
-    "label_width_mm", "label_height_mm", "print_mode", "serial_port", "ble_name", "print_density",
+    "label_width_mm", "label_height_mm", "print_mode", "a4_cols", "a4_rows", "serial_port", "ble_name", "print_density",
     "label_rotate_180", "label_pad_to_head", "allow_learning_without_pin",
-    "seq_reset", "time_rounding",
+    "seq_reset", "time_rounding", "label_template", "label_watermark", "label_brand_mark", "ask_qty_on_scan",
 }
 
 
@@ -171,11 +235,19 @@ def list_products(quick: bool = False):
 
 
 def _save_product(conn, data: ProductIn, pid: Optional[int] = None) -> dict:
+    _no_date_in_name(data.name); _no_date_in_name(data.category)
+    _no_date_in_template(data.custom_label_text)
     vals = data.model_dump()
     seq_next = vals.pop("seq_next", None)
+    expected = vals.pop("seq_next_expected", None)
+    if seq_next and pid is not None and seq_next != _next_seq(conn, pid, logic.now()):
+        cur_next = _next_seq(conn, pid, logic.now())
+        if expected is None or expected != cur_next:
+            raise HTTPException(409, f"Közben új kiolvasztás történt, a sorszám már #{cur_next}. Ellenőrizd és mentsd újra.")
     cols = list(vals.keys())
     try:
         if pid is None:
+            cols.append("created_at"); vals["created_at"] = logic.now().isoformat()      # helyi idő (nem UTC)
             cur = conn.execute(
                 f"INSERT INTO products({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
                 [vals[c] for c in cols])
@@ -192,11 +264,20 @@ def _save_product(conn, data: ProductIn, pid: Optional[int] = None) -> dict:
 
 
 @app.post("/api/products", status_code=201)
-def create_product(data: ProductIn, x_admin_pin: Optional[str] = Header(default=None)):
+def create_product(data: ProductIn, request: Request, x_admin_pin: Optional[str] = Header(default=None)):
     with get_conn() as conn:
         s = get_settings(conn)
-        if s.get("allow_learning_without_pin") != "1":
-            require_admin(x_admin_pin)
+        pin_set = bool(s.get("admin_pin"))
+        is_admin = not pin_set and s.get("pin_setup_done") == "1"
+        if pin_set and x_admin_pin:
+            require_admin(request, x_admin_pin)       # hibás PIN: 401 / zárolás
+            is_admin = True
+        if not is_admin:
+            if s.get("allow_learning_without_pin") != "1":
+                require_admin(request, x_admin_pin)
+            # PIN nélkül csak az alapadatok vehetők fel: sorszám, saját matricaszöveg és sablon marad az alapértelmezett
+            data = data.model_copy(update={"seq_next": None, "seq_next_expected": None,
+                                           "custom_label_text": None, "template_name": None})
         return _save_product(conn, data)
 
 
@@ -229,28 +310,43 @@ def parse_barcode(data: BarcodeIn):
         "is_gs1": info["is_gs1"],
         "gtin": info["gtin"],
         "factory_expiry": info["factory_expiry"].isoformat() if info["factory_expiry"] else None,
+        "expiry_uncertain": info["expiry_uncertain"],
+        "batch": info["ais"].get("10"),
         "product": product,
     }
 
 
 def _timed(conn, p: dict):
-    """Kivétel most + kiszámolt idők, a beállított kerekítéssel."""
+    """Kivétel most + a valódi idők (ezek kerülnek a naplóba) + a matricán szereplő, kerekített idők."""
     removed = logic.now()
     thawed, consume = logic.compute_times(p, removed)
     mode = get_settings(conn).get("time_rounding") or "safe"
-    return logic.round_times(removed, thawed, consume, mode)
+    l_thawed, l_consume = logic.label_times(thawed, consume, mode)
+    return removed, thawed, consume, l_thawed, l_consume
+
+
+def _template_for(conn, p: dict) -> str:
+    return p.get("custom_label_text") or get_settings(conn).get("label_template") or logic.DEFAULT_LABEL_TEMPLATE
+
+
+def _preview(conn, p: dict) -> dict:
+    removed, thawed, consume, l_thawed, l_consume = _timed(conn, p)
+    rec = {"thaw_code": str(p["seq_next"]), "product_name": p["name"], "category": p["category"],
+           "removed_at": removed.isoformat(), "thawed_at": thawed.isoformat(),
+           "consume_until": consume.isoformat(), "label_thawed_at": l_thawed.isoformat(),
+           "label_consume_until": l_consume.isoformat(), "quantity": 1}
+    return {**rec, "fog": logic.label_fields(rec)["fog"],
+            "label_lines": logic.build_label_lines(rec, _template_for(conn, p)), "product": p}
 
 
 @app.post("/api/thaw/preview")
 def thaw_preview(data: PreviewIn):
     with get_conn() as conn:
-        p = _get_product(conn, data.product_id)
-        removed, thawed, consume = _timed(conn, p)
-        code = str(p["seq_next"])
-    rec = {"thaw_code": code, "product_name": p["name"], "category": p["category"],
-           "removed_at": removed.isoformat(), "thawed_at": thawed.isoformat(),
-           "consume_until": consume.isoformat(), "quantity": 1}
-    return {**rec, "label_lines": logic.build_label_lines(rec, p.get("custom_label_text")), "product": p}
+        return _preview(conn, _get_product(conn, data.product_id))
+
+
+class _Stale(Exception):
+    pass
 
 
 @app.post("/api/thaw", status_code=201)
@@ -259,7 +355,8 @@ def thaw(data: ThawIn):
         p = _get_product(conn, data.product_id)
         if p["require_factory_expiry"] and not data.factory_expiry:
             raise HTTPException(400, "Ennél a terméknél kötelező megadni a gyári lejáratot.")
-        removed, thawed, consume = _timed(conn, p)
+        removed, thawed, consume, l_thawed, l_consume = _timed(conn, p)
+        _no_date_in_name((data.name_override or "").strip())
         name = (data.name_override or "").strip() or p["name"]
         conn.execute("BEGIN IMMEDIATE")
         try:
@@ -270,33 +367,151 @@ def thaw(data: ThawIn):
                    "barcode": data.barcode or p["barcode"], "template_name": p["template_name"],
                    "factory_expiry": data.factory_expiry.isoformat() if data.factory_expiry else None,
                    "removed_at": removed.isoformat(), "thawed_at": thawed.isoformat(),
-                   "consume_until": consume.isoformat(), "quantity": data.quantity}
+                   "consume_until": consume.isoformat(), "label_thawed_at": l_thawed.isoformat(),
+                   "label_consume_until": l_consume.isoformat(), "quantity": data.quantity}
+            tpl = _template_for(conn, p)
+            built = logic.build_label_lines(rec, tpl)
+            edited = 0
+            lines = built
             if data.label_lines and any(l.strip() for l in data.label_lines):
                 lines = [l.strip() for l in data.label_lines if l.strip()][:4]
-                if data.preview_code and data.preview_code != code:
-                    # csak a „#<szám>” alakot cseréljük, hogy a dátum számjegyeihez ne nyúljunk
-                    pat = re.compile(r"#" + re.escape(data.preview_code) + r"(?!\d)")
-                    lines = [pat.sub("#" + code, l) for l in lines]
-            else:
-                lines = logic.build_label_lines(rec, p.get("custom_label_text"))
+                if lines != built:
+                    fields = logic.label_fields(rec)
+                    # szerkesztett sorhoz kötelező az előnézet azonosítója (különben az elavultság nem ellenőrizhető)
+                    if not data.preview_code or not data.preview_fog:
+                        raise HTTPException(400, "Szerkesztett matricához hiányzik az előnézet azonosítója. Frissítsd az oldalt.")
+                    # az előnézet óta változott a sorszám vagy a határidő
+                    if data.preview_code != code or data.preview_fog != fields["fog"]:
+                        raise _Stale()
+                    # a határidőt/gyári lejáratot tartalmazó sorok szóról szóra változatlanok maradnak
+                    for b in built:
+                        if fields["fog"] and fields["fog"] in b and b not in lines:
+                            raise HTTPException(400, "A fogyaszthatósági idő nem módosítható a matricán.")
+                        if fields["gyari"] and fields["gyari"] in b and b not in lines:
+                            raise HTTPException(400, "A gyári lejárat nem módosítható a matricán.")
+                    # új dátum sehol sem írható be (csak ami az eredetiben is szó szerint szerepelt)
+                    if any(logic.looks_like_date(l) and l not in built for l in lines):
+                        raise HTTPException(400, "A matricára nem írható be új dátum.")
+                    if len(lines) > max(len(built), 1):
+                        raise HTTPException(400, "Új sor nem adható a matricához.")
+                    edited = 1
+            _no_foreign_date(lines, logic.label_fields(rec))
             cur = conn.execute(
                 "INSERT INTO thaw_logs(thaw_code, product_id, product_name_snapshot, category_snapshot, barcode,"
-                " template_name, factory_expiry, removed_at, thawed_at, consume_until, quantity, label_text)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                " template_name, factory_expiry, removed_at, thawed_at, consume_until, quantity, label_text,"
+                " label_thawed_at, label_consume_until, label_edited, created_at)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (code, p["id"], name, p["category"], rec["barcode"], p["template_name"], rec["factory_expiry"],
-                 rec["removed_at"], rec["thawed_at"], rec["consume_until"], data.quantity, "\n".join(lines)))
+                 rec["removed_at"], rec["thawed_at"], rec["consume_until"], data.quantity, "\n".join(lines),
+                 rec["label_thawed_at"], rec["label_consume_until"], edited, logic.now().isoformat()))
             conn.execute("COMMIT")
+        except _Stale:
+            conn.execute("ROLLBACK")
+            fresh = _preview(conn, _get_product(conn, data.product_id))
+            return JSONResponse(status_code=409, content={
+                "detail": "Közben változott a sorszám vagy az idő, nézd át újra a matricát.", "preview": fresh})
         except Exception:
             conn.execute("ROLLBACK")
             raise
         log = row_to_log(conn.execute("SELECT * FROM thaw_logs WHERE id = ?", (cur.lastrowid,)).fetchone())
     doc_result = documents.append_record(log)
+    _track_pending(log["id"], doc_result)
+    if not doc_result["errors"]:
+        flush_pending()
     return {"log": log, "label_lines": lines, "documents": doc_result}
+
+
+def _track_pending(log_id: int, result: dict) -> None:
+    """Ha a napló írása nem sikerült (pl. nyitva a fájl), a sort megjelöljük, hogy később pótolható legyen."""
+    failed = result.get("failed_formats") or []
+    with get_conn() as conn:
+        conn.execute("UPDATE thaw_logs SET doc_pending = ?, doc_pending_fmts = ? WHERE id = ?",
+                     (1 if failed else 0, ",".join(failed) or None, log_id))
+
+
+def flush_pending() -> None:
+    """Pótolja a korábban nem sikerült Word/Excel sorokat. A hónap fájljait az adatbázisból építi újra,
+    így a napló időrendben marad. Ha a fájl nyitva van, a sorok függőben maradnak."""
+    with get_conn() as conn:
+        months = sorted({r["removed_at"][:7] for r in conn.execute("SELECT removed_at FROM thaw_logs WHERE doc_pending = 1")})
+    for ym in months:
+        y, m = int(ym[:4]), int(ym[5:7])
+        with get_conn() as conn:
+            rows = conn.execute("SELECT * FROM thaw_logs WHERE removed_at LIKE ? ORDER BY removed_at, id", (f"{ym}-%",)).fetchall()
+        result = documents.rebuild_month(y, m, [row_to_log(r) for r in rows])
+        if not result["errors"]:
+            with get_conn() as conn:
+                conn.execute("UPDATE thaw_logs SET doc_pending = 0, doc_pending_fmts = NULL WHERE removed_at LIKE ?", (f"{ym}-%",))
 
 
 @app.get("/api/logs/today")
 def logs_today():
     return logs_for_day(logic.now().date())
+
+
+def _deadline(l: dict) -> datetime:
+    return datetime.fromisoformat(l.get("label_consume_until") or l["consume_until"])
+
+
+@app.get("/api/logs/active")
+def logs_active():
+    """A pulton lévő (még le nem zárt) tételek, a legközelebbi határidővel elöl (a lejártak is)."""
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM thaw_logs WHERE status = 'open'").fetchall()
+    return sorted((row_to_log(r) for r in rows), key=_deadline)
+
+
+class CloseIn(BaseModel):
+    status: Literal["used", "discarded"]
+
+
+@app.post("/api/logs/{log_id}/close")
+def close_log(log_id: int, data: CloseIn):
+    with get_conn() as conn:
+        row = conn.execute("SELECT status FROM thaw_logs WHERE id = ?", (log_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "A bejegyzés nem található.")
+        if row["status"] != "open":
+            raise HTTPException(409, "Ez a tétel már le van zárva.")
+        conn.execute("UPDATE thaw_logs SET status = ?, closed_at = ? WHERE id = ?",
+                     (data.status, logic.now().isoformat(), log_id))
+        return row_to_log(conn.execute("SELECT * FROM thaw_logs WHERE id = ?", (log_id,)).fetchone())
+
+
+class CustomPrintIn(BaseModel):
+    lines: list[str] = Field(min_length=1, max_length=4)
+    quantity: int = Field(1, ge=1, le=99)
+
+    @field_validator("lines")
+    @classmethod
+    def _lines(cls, v):
+        v = [l.strip() for l in v if l and l.strip()]
+        if not v:
+            raise ValueError("Írj be legalább egy sort.")
+        if any(len(l) > 40 for l in v):
+            raise ValueError("Egy sor legfeljebb 40 karakter lehet.")
+        return v
+
+
+@app.post("/api/custom-print", dependencies=[Depends(require_admin)])
+def custom_print(data: CustomPrintIn):
+    """Egyedi (szabad szöveges) matrica: naplózva, vezetői PIN-nel. Határidős matrica csak kiolvasztásból jöhet."""
+    if any(logic.looks_like_date(l) for l in data.lines):
+        raise HTTPException(400, "Határidős matricát csak kiolvasztásból lehet nyomtatni.")
+    now = logic.now().isoformat()
+    with get_conn() as conn:
+        cur = conn.execute("INSERT INTO custom_prints(lines, quantity, printed_at, created_at) VALUES (?,?,?,?)",
+                           ("\n".join(data.lines), data.quantity, now, now))
+    return {"id": cur.lastrowid, "lines": data.lines, "quantity": data.quantity, "printed_at": now}
+
+
+@app.get("/api/custom-prints")
+def custom_prints(day: Optional[date] = None):
+    day = day or logic.now().date()
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM custom_prints WHERE printed_at LIKE ? ORDER BY id DESC",
+                            (day.isoformat() + "%",)).fetchall()
+    return [{**dict(r), "lines": r["lines"].split("\n")} for r in rows]
 
 
 @app.get("/api/logs")
@@ -335,12 +550,12 @@ def _export(fmt: str, template: Optional[str], month: Optional[str]):
     return FileResponse(path, media_type=media, filename=path.name)
 
 
-@app.get("/api/export-docx")
+@app.get("/api/export-docx", dependencies=[Depends(require_admin)])
 def export_docx(template: Optional[str] = None, month: Optional[str] = None):
     return _export("docx", template, month)
 
 
-@app.get("/api/export-xlsx")
+@app.get("/api/export-xlsx", dependencies=[Depends(require_admin)])
 def export_xlsx(template: Optional[str] = None, month: Optional[str] = None):
     return _export("xlsx", template, month)
 
@@ -351,7 +566,7 @@ def list_documents():
             "formats": documents.load_config()["formats"]}
 
 
-@app.get("/api/documents/file/{name}")
+@app.get("/api/documents/file/{name}", dependencies=[Depends(require_admin)])
 def download_document(name: str):
     if not re.match(r"^[A-Za-z0-9_\-]+\.(docx|xlsx)$", name):
         raise HTTPException(400, "Érvénytelen fájlnév.")
@@ -367,7 +582,12 @@ def rebuild(data: RebuildIn):
     with get_conn() as conn:
         rows = conn.execute("SELECT * FROM thaw_logs WHERE removed_at LIKE ? ORDER BY removed_at, id",
                             (f"{y:04d}-{m:02d}-%",)).fetchall()
-    return documents.rebuild_month(y, m, [row_to_log(r) for r in rows])
+    result = documents.rebuild_month(y, m, [row_to_log(r) for r in rows])
+    if not result["errors"]:
+        with get_conn() as conn:
+            conn.execute("UPDATE thaw_logs SET doc_pending = 0, doc_pending_fmts = NULL WHERE removed_at LIKE ?",
+                         (f"{y:04d}-{m:02d}-%",))
+    return result
 
 
 @app.post("/api/templates", dependencies=[Depends(require_admin)])
@@ -396,22 +616,61 @@ def read_settings():
         s = get_settings(conn)
     out = {k: v for k, v in s.items() if k in PUBLIC_SETTING_KEYS}
     out["admin_pin_set"] = "1" if s.get("admin_pin") else "0"
+    out["pin_setup_done"] = "1" if s.get("pin_setup_done") == "1" or s.get("admin_pin") else "0"
     return out
 
 
-@app.put("/api/settings", dependencies=[Depends(require_admin)])
-def write_settings(data: SettingsIn):
+@app.put("/api/settings")
+def write_settings(data: SettingsIn, request: Request, x_admin_pin: Optional[str] = Header(default=None)):
+    with get_conn() as conn:
+        s0 = get_settings(conn)
+    if not s0.get("admin_pin") and s0.get("pin_setup_done") != "1":
+        # első beállítás: csak a PIN megadása engedett
+        if set(data.values) != {"admin_pin"}:
+            raise HTTPException(403, "Előbb állíts be vezetői PIN-t a Beállítások fülön.")
+    else:
+        require_admin(request, x_admin_pin)
     allowed = PUBLIC_SETTING_KEYS | {"admin_pin"}
     vals = dict(data.values)
+    clear_pin = vals.pop("admin_pin_clear", "0") == "1"
+    if "admin_pin" in vals:
+        if not vals["admin_pin"].strip():
+            vals.pop("admin_pin")                       # üres = nem változik
+        elif not re.fullmatch(r"\d{4,32}", vals["admin_pin"].strip()):
+            raise HTTPException(400, "A PIN legalább 4 számjegy legyen (csak számok).")
+        else:
+            vals["admin_pin"] = db.hash_pin(vals["admin_pin"].strip())
     if "seq_reset" in vals and vals["seq_reset"] not in logic.SEQ_RESET_MODES:
         raise HTTPException(400, "Érvénytelen sorszám-újrakezdési mód.")
     if "time_rounding" in vals and vals["time_rounding"] not in logic.ROUNDING_MODES:
         raise HTTPException(400, "Érvénytelen kerekítési mód.")
+    for k, lo, hi in (("a4_cols", 1, 8), ("a4_rows", 1, 20), ("print_density", 1, 5), ("label_width_mm", 10, 50), ("label_height_mm", 5, 100)):
+        if k in vals:
+            try:
+                ok = lo <= int(float(vals[k])) <= hi
+            except ValueError:
+                ok = False
+            if not ok:
+                raise HTTPException(400, f"Érvénytelen érték ({k}): {lo} és {hi} közötti szám kell.")
+            vals[k] = str(int(float(vals[k])))
+    _no_date_in_template(vals.get("label_template"))
+    if len(vals.get("label_template", "")) > 300:
+        raise HTTPException(400, "A matricasablon legfeljebb 300 karakter lehet.")
+    if "print_mode" in vals and vals["print_mode"] not in ("bluetooth", "usb", "ble_server", "a4", "none"):
+        raise HTTPException(400, "Érvénytelen nyomtatási mód.")
+    for k in ("label_rotate_180", "label_pad_to_head", "allow_learning_without_pin", "label_watermark", "label_brand_mark", "ask_qty_on_scan"):
+        if k in vals and vals[k] not in ("0", "1"):
+            raise HTTPException(400, f"Érvénytelen érték: {k}.")
     with get_conn() as conn:
         for k, v in vals.items():
             if k in allowed:
                 conn.execute("INSERT INTO settings(key, value) VALUES(?, ?) "
                              "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (k, str(v).strip()))
+        if clear_pin:                                   # a require_admin már ellenőrizte a jelenlegi PIN-t
+            conn.execute("UPDATE settings SET value = '' WHERE key = 'admin_pin'")
+        if clear_pin or "admin_pin" in vals:
+            conn.execute("INSERT INTO settings(key, value) VALUES('pin_setup_done', '1') "
+                         "ON CONFLICT(key) DO UPDATE SET value = '1'")
     return read_settings()
 
 
@@ -427,6 +686,14 @@ def printer_ports():
 
 @app.post("/api/print-image")
 async def print_image(data: PrintImageIn):
+    if len(data.image) > MAX_IMAGE_CHARS:
+        raise HTTPException(400, "Túl nagy kép (legfeljebb 2 MB).")
+    try:
+        w, h = printer.decode_data_url(data.image).size          # csak a fejlécet olvassa, a képet nem tölti be teljesen
+    except Exception:  # noqa: BLE001
+        raise HTTPException(400, "A kép nem olvasható.")
+    if w > 384 or h > 800:
+        raise HTTPException(400, "A kép legfeljebb 384×800 pixel lehet.")
     with get_conn() as conn:
         s = get_settings(conn)
     try:
@@ -448,6 +715,37 @@ async def _value_error(_req, exc: ValueError):
 # ---------------------------------------------------------------------------
 # Frontend
 # ---------------------------------------------------------------------------
+
+def compute_version() -> str:
+    """Az app/ és static/ fájlok tartalmából számolt hash: a kód frissítésekor megváltozik."""
+    h = hashlib.sha1()
+    for root in (Path(__file__).resolve().parent, STATIC_DIR):
+        for f in sorted(p for p in root.rglob("*") if p.is_file() and "__pycache__" not in p.parts):
+            h.update((root.name + "/" + f.relative_to(root).as_posix()).encode())
+            h.update(f.read_bytes())
+    return h.hexdigest()[:12]
+
+
+APP_VERSION = compute_version()
+
+
+@app.get("/api/version")
+def version():
+    return {"version": APP_VERSION}
+
+
+@app.middleware("http")
+async def static_cache_headers(request: Request, call_next):
+    """A böngésző minden betöltéskor újraellenőrzi (ETag, 304) a felületet, így frissítés után nem fut a régi JS.
+    A vendor/ alatti, ritkán változó könyvtárak hosszan gyorsítótárazhatók."""
+    response = await call_next(request)
+    path = request.url.path
+    if path.startswith("/static/vendor/"):
+        response.headers["Cache-Control"] = "public, max-age=604800"
+    elif path.startswith("/static/") or path == "/":
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
 
 @app.get("/", include_in_schema=False)
 def index():
