@@ -122,6 +122,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "data" / "t.db")
     monkeypatch.setattr(documents, "BASE_DIR", tmp_path)
     from app import main
+    main._pin_fails.clear()
     with TestClient(main.app) as c:
         yield c
 
@@ -395,3 +396,56 @@ def test_print_without_confirmation_raises():
         asyncio.run(printer.NiimbotB1(_FakeTransport(pages=0)).print_rows(48, 4, rows, 1, status_timeout=0.2, end_tries=2))
     # igazolt nyomtatás hibátlan
     asyncio.run(printer.NiimbotB1(_FakeTransport(pages=1)).print_rows(48, 4, rows, 1, status_timeout=0.5, end_tries=2))
+
+
+def test_pin_hashed_and_validated(client):
+    assert client.put("/api/settings", json={"values": {"admin_pin": "12"}}).status_code == 400
+    assert client.put("/api/settings", json={"values": {"admin_pin": "abcd"}}).status_code == 400
+    assert client.put("/api/settings", json={"values": {"admin_pin": "4321"}}).status_code == 200
+    with db.get_conn() as conn:
+        stored = conn.execute("SELECT value FROM settings WHERE key='admin_pin'").fetchone()[0]
+    assert stored.startswith("pbkdf2$") and "4321" not in stored
+    assert client.post("/api/admin/check", headers={"X-Admin-Pin": "4321"}).status_code == 200
+    # a PIN kikapcsolható, de csak a jelenlegi PIN-nel
+    assert client.put("/api/settings", json={"values": {"admin_pin_clear": "1"}}).status_code == 401
+    r = client.put("/api/settings", json={"values": {"admin_pin_clear": "1"}}, headers={"X-Admin-Pin": "4321"})
+    assert r.status_code == 200 and r.json()["admin_pin_set"] == "0" and r.json()["pin_setup_done"] == "1"
+
+
+def test_pin_bruteforce_lockout(client):
+    client.put("/api/settings", json={"values": {"admin_pin": "4321"}})
+    for _ in range(5):
+        assert client.post("/api/admin/check", headers={"X-Admin-Pin": "0000"}).status_code == 401
+    r = client.post("/api/admin/check", headers={"X-Admin-Pin": "4321"})     # zárolás alatt a helyes PIN sem jó
+    assert r.status_code == 429 and "mp" in r.json()["detail"]
+
+
+def test_plain_pin_migrated_to_hash(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "p.db")
+    db.init_db()
+    with db.get_conn() as conn:
+        conn.execute("UPDATE settings SET value='9876' WHERE key='admin_pin'")
+    db.init_db()
+    with db.get_conn() as conn:
+        stored = conn.execute("SELECT value FROM settings WHERE key='admin_pin'").fetchone()[0]
+    assert stored.startswith("pbkdf2$") and db.verify_pin("9876", stored) and not db.verify_pin("1111", stored)
+
+
+def test_exports_need_pin_and_learning_is_limited(client):
+    client.put("/api/settings", json={"values": {"admin_pin": "4321"}})
+    assert client.get("/api/export-xlsx").status_code == 401
+    assert client.get("/api/export-docx").status_code == 401
+    assert client.get("/api/documents/file/x.docx").status_code == 401
+    r = client.post("/api/products", json={"name": "Új", "seq_next": 500, "custom_label_text": "hack", "template_name": "x"})
+    assert r.status_code == 201
+    assert r.json()["seq_next"] == 1 and r.json()["custom_label_text"] is None and r.json()["template_name"] is None
+
+
+def test_print_image_limits(client):
+    import base64, io
+    big = Image.new("L", (400, 20), 255)
+    buf = io.BytesIO(); big.save(buf, "PNG")
+    r = client.post("/api/print-image", json={"image": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()})
+    assert r.status_code == 400
+    assert client.post("/api/print-image", json={"image": "A" * (2 * 1024 * 1024 + 1)}).status_code == 400

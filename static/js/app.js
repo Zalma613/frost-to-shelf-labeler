@@ -469,11 +469,11 @@ $$("[data-xqty]").forEach((b) => b.addEventListener("click", () => {
   setNum($("#xQty"), state.customQty);
 }));
 /** Vezetői PIN-t igénylő hívás: 401 esetén PIN-t kér, és egyszer újrapróbálja. */
-async function withPin(call) {
+async function withPin(call, why = "Egyedi matrica nyomtatásához PIN kell.") {
   try { return await call(); }
   catch (e) {
     if (e.status !== 401) throw e;
-    const r = await ask({ title: "Vezetői PIN", text: "Egyedi matrica nyomtatásához PIN kell.", buttons: ["Belépés", "Mégse"], input: { type: "password", inputmode: "numeric", placeholder: "PIN-kód" } });
+    const r = await ask({ title: "Vezetői PIN", text: why, buttons: ["Belépés", "Mégse"], input: { type: "password", inputmode: "numeric", placeholder: "PIN-kód" } });
     if (r !== 0) { const err = new Error("Megszakítva."); err.name = "NotFoundError"; throw err; }
     sessionStorage.setItem("adminPin", askValue);
     try { return await call(); } catch (e2) { if (e2.status === 401) sessionStorage.removeItem("adminPin"); throw e2; }
@@ -539,9 +539,9 @@ async function loadLog() {
       <span class="meta">${fmtFull(c.printed_at)} · ${c.quantity} db</span></span></div>`).join("");
     const docs = await api("/api/documents");
     $("#docFiles").innerHTML = docs.files.slice(0, 8).map((f) =>
-      `<a class="row" href="/api/documents/file/${encodeURIComponent(f.name)}" download>
+      `<button type="button" class="row" data-file="${esc(f.name)}">
         <span class="grow"><b>${esc(f.name)}</b><span class="meta">Utoljára módosítva: ${esc(f.modified.replace("T", " "))}</span></span>
-        <svg class="ico"><use href="#i-down"/></svg></a>`).join("");
+        <svg class="ico"><use href="#i-down"/></svg></button>`).join("");
   } catch (e) { toast(e.message, "err"); }
 }
 function updateExportLinks() {
@@ -551,17 +551,30 @@ function updateExportLinks() {
 }
 $("#logDay").addEventListener("change", loadLog);
 $("#exportMonth").addEventListener("change", updateExportLinks);
-for (const id of ["#dlDocx", "#dlXlsx"]) {
-  $(id).addEventListener("click", async (e) => {
-    e.preventDefault();
-    const res = await fetch($(id).href);
-    if (!res.ok) { toast((await res.json().catch(() => ({}))).detail || "Ehhez a hónaphoz nincs napló.", "err"); return; }
+/** Havi napló letöltése: vezetői PIN-t kér, ha kell (fetch + blob, így a PIN-fejléc is megy). */
+async function downloadFile(url, fallbackName = "haccp") {
+  try {
+    const res = await withPin(async () => {
+      const r = await fetch(url, { headers: pin() ? { "X-Admin-Pin": pin() } : {} });
+      if (!r.ok) {
+        const j = await r.json().catch(() => ({}));
+        const err = new Error(j.detail || "Ehhez a hónaphoz nincs napló."); err.status = r.status; throw err;
+      }
+      return r;
+    }, "A napló letöltéséhez PIN kell.");
     const blob = await res.blob();
-    const name = (res.headers.get("content-disposition") || "").match(/filename="?([^";]+)"?/)?.[1] || "haccp";
+    const name = (res.headers.get("content-disposition") || "").match(/filename="?([^";]+)"?/)?.[1] || fallbackName;
     const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-  });
+  } catch (e) { if (e.name !== "NotFoundError") toast(e.message, "err"); }
 }
+for (const id of ["#dlDocx", "#dlXlsx"]) {
+  $(id).addEventListener("click", (e) => { e.preventDefault(); downloadFile($(id).href); });
+}
+$("#docFiles").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-file]");
+  if (b) downloadFile(`/api/documents/file/${encodeURIComponent(b.dataset.file)}`, b.dataset.file);
+});
 $("#todayList").addEventListener("click", async (e) => {
   const b = e.target.closest("[data-close]");
   if (!b) return;
@@ -608,12 +621,36 @@ async function adminUnlocked() {
 const gates = { admin: null, settings: null };
 async function openGate(name, onOpen) {
   gates[name] = onOpen;
-  const ok = await adminUnlocked();
+  const lock = $(`#${name}Lock`), noPin = state.settings.admin_pin_set !== "1" && state.settings.pin_setup_done !== "1";
+  lock.classList.toggle("setup", noPin);               // első indításkor kötelező PIN-t beállítani
+  const ok = noPin ? false : await adminUnlocked();
   $(`#${name}Lock`).classList.toggle("hidden", ok);
   $(`#${name === "admin" ? "adminBody" : "settingsBody"}`).classList.toggle("hidden", !ok);
   if (ok) onOpen(); else setTimeout(() => $(`#${name}Lock .js-pin`).focus(), 60);
 }
 $$(".lock").forEach((lock) => {
+  const login = document.createElement("div");
+  login.className = "lock-login";
+  login.append(...lock.childNodes);
+  lock.append(login);
+  lock.insertAdjacentHTML("beforeend", `<div class="lock-setup">
+    <svg class="ico ico-lg"><use href="#i-lock"/></svg>
+    <h2>Állíts be vezetői PIN-t</h2><p class="muted">Legalább 4 számjegy. Nélküle nem érhető el a termékkezelés és a beállítások.</p>
+    <input type="password" inputmode="numeric" class="input pin js-pin1" placeholder="Új PIN" autocomplete="new-password" aria-label="Új PIN">
+    <input type="password" inputmode="numeric" class="input pin js-pin2" placeholder="PIN újra" autocomplete="new-password" aria-label="PIN újra">
+    <button type="button" class="btn btn-go wide js-pin-save">PIN mentése</button></div>`);
+  $(".js-pin-save", lock).addEventListener("click", async () => {
+    const p1 = $(".js-pin1", lock).value, p2 = $(".js-pin2", lock).value;
+    if (!/^\d{4,32}$/.test(p1)) { shake($(".js-pin1", lock)); toast("A PIN legalább 4 számjegy legyen.", "err"); return; }
+    if (p1 !== p2) { shake($(".js-pin2", lock)); toast("A két PIN nem egyezik.", "err"); return; }
+    try {
+      state.settings = await api("/api/settings", { method: "PUT", body: { values: { admin_pin: p1 } } });
+      sessionStorage.setItem("adminPin", p1);
+      $(".js-pin1", lock).value = $(".js-pin2", lock).value = "";
+      toast("PIN beállítva");
+      openGate(lock.id.replace("Lock", ""), gates[lock.id.replace("Lock", "")]);
+    } catch (e) { toast(e.message, "err"); }
+  });
   const name = lock.id.replace("Lock", ""), input = $(".js-pin", lock);
   $(".js-pin-ok", lock).addEventListener("click", async () => {
     sessionStorage.setItem("adminPin", input.value);
@@ -706,6 +743,8 @@ async function fillSettingsForm() {
     if (el.type === "checkbox") el.checked = s[el.name] === "1"; else el.value = s[el.name];
   }
   f.elements.admin_pin.value = "";
+  f.elements.admin_pin_clear.checked = false;
+  f.elements.admin_pin_clear.closest("label").classList.toggle("hidden", s.admin_pin_set !== "1");
   const size = `${s.label_width_mm}x${s.label_height_mm}`;
   f.elements.label_size.value = [...f.elements.label_size.options].some((o) => o.value === size) ? size : "custom";
   const docs = await api("/api/documents").catch(() => ({ templates: [] }));
@@ -724,10 +763,15 @@ $("#settingsForm").addEventListener("submit", async (e) => {
   const values = settingsFromForm();
   const newPin = values.admin_pin; delete values.admin_pin;
   if (newPin) values.admin_pin = newPin;
+  if (values.admin_pin_clear === "1") {
+    const ok = await ask({ title: "PIN kikapcsolása", text: "PIN nélkül bárki elérheti a beállításokat és a termékeket. Biztos?", buttons: ["Mégse", "Kikapcsolom"], kind: "err" });
+    if (ok !== 1) return;
+  }
   try {
     state.settings = await api("/api/settings", { method: "PUT", body: { values } });
     printer.namePrefix = state.settings.ble_name || "B1";
     if (newPin) sessionStorage.setItem("adminPin", newPin);
+    if (values.admin_pin_clear === "1") sessionStorage.removeItem("adminPin");
     updatePrinterBtn(); await loadProducts();
     toast("Beállítások mentve");
   } catch (err) { toast(err.message, "err"); }

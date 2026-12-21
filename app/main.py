@@ -1,19 +1,19 @@
 """FastAPI alkalmazás: REST API + statikus frontend."""
 from __future__ import annotations
 
-import hmac
 import re
 import sqlite3
+import time
 from contextlib import asynccontextmanager
 from datetime import date, datetime
 from typing import Literal, Optional
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import documents, logic, printer
+from . import db, documents, logic, printer
 from .db import BASE_DIR, DATA_DIR, get_conn, get_settings, init_db, row_to_log, row_to_product
 
 @asynccontextmanager
@@ -31,11 +31,33 @@ SAFE_NAME = re.compile(r"^[A-Za-z0-9_\-]{1,60}$")
 # Segédek
 # ---------------------------------------------------------------------------
 
-def require_admin(x_admin_pin: Optional[str] = Header(default=None)) -> None:
+# Hibás PIN-próbák IP-nként (memóriában): 5 hiba után 60 s zárolás, utána duplázódva, legfeljebb 15 perc
+_pin_fails: dict[str, dict] = {}
+PIN_MAX_FAILS, PIN_LOCK_BASE, PIN_LOCK_MAX = 5, 60, 900
+
+
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client else "?"
+
+
+def require_admin(request: Request, x_admin_pin: Optional[str] = Header(default=None)) -> None:
     with get_conn() as conn:
-        pin = get_settings(conn).get("admin_pin") or ""
-    if pin and not hmac.compare_digest((x_admin_pin or "").encode(), pin.encode()):
-        raise HTTPException(401, "Hibás vagy hiányzó Admin PIN.")
+        stored = get_settings(conn).get("admin_pin") or ""
+    if not stored:
+        return
+    ip, now = _client_ip(request), time.monotonic()
+    st = _pin_fails.setdefault(ip, {"fails": 0, "until": 0.0, "lock": PIN_LOCK_BASE})
+    if st["until"] > now:
+        raise HTTPException(429, f"Túl sok hibás PIN. Próbáld újra {int(st['until'] - now) + 1} mp múlva.")
+    if x_admin_pin and db.verify_pin(x_admin_pin, stored):
+        _pin_fails.pop(ip, None)
+        return
+    if x_admin_pin:                                   # a hiányzó fejlécet nem számoljuk próbálkozásnak
+        st["fails"] += 1
+        if st["fails"] >= PIN_MAX_FAILS:
+            st["until"], st["fails"] = now + st["lock"], 0
+            st["lock"] = min(st["lock"] * 2, PIN_LOCK_MAX)
+    raise HTTPException(401, "Hibás vagy hiányzó Admin PIN.")
 
 
 def _seq_from_row(p: dict, mode: str, when: datetime) -> int:
@@ -142,6 +164,9 @@ class ThawIn(BaseModel):
     barcode: Optional[str] = None
 
 
+MAX_IMAGE_CHARS = 2 * 1024 * 1024
+
+
 class PrintImageIn(BaseModel):
     image: str
     quantity: int = Field(1, ge=1, le=99)
@@ -200,11 +225,20 @@ def _save_product(conn, data: ProductIn, pid: Optional[int] = None) -> dict:
 
 
 @app.post("/api/products", status_code=201)
-def create_product(data: ProductIn, x_admin_pin: Optional[str] = Header(default=None)):
+def create_product(data: ProductIn, request: Request, x_admin_pin: Optional[str] = Header(default=None)):
     with get_conn() as conn:
         s = get_settings(conn)
-        if s.get("allow_learning_without_pin") != "1":
-            require_admin(x_admin_pin)
+        pin_set = bool(s.get("admin_pin"))
+        is_admin = not pin_set
+        if pin_set and x_admin_pin:
+            require_admin(request, x_admin_pin)       # hibás PIN: 401 / zárolás
+            is_admin = True
+        if not is_admin:
+            if s.get("allow_learning_without_pin") != "1":
+                require_admin(request, x_admin_pin)
+            # PIN nélkül csak az alapadatok vehetők fel: sorszám, saját matricaszöveg és sablon marad az alapértelmezett
+            data = data.model_copy(update={"seq_next": None, "seq_next_expected": None,
+                                           "custom_label_text": None, "template_name": None})
         return _save_product(conn, data)
 
 
@@ -444,12 +478,12 @@ def _export(fmt: str, template: Optional[str], month: Optional[str]):
     return FileResponse(path, media_type=media, filename=path.name)
 
 
-@app.get("/api/export-docx")
+@app.get("/api/export-docx", dependencies=[Depends(require_admin)])
 def export_docx(template: Optional[str] = None, month: Optional[str] = None):
     return _export("docx", template, month)
 
 
-@app.get("/api/export-xlsx")
+@app.get("/api/export-xlsx", dependencies=[Depends(require_admin)])
 def export_xlsx(template: Optional[str] = None, month: Optional[str] = None):
     return _export("xlsx", template, month)
 
@@ -460,7 +494,7 @@ def list_documents():
             "formats": documents.load_config()["formats"]}
 
 
-@app.get("/api/documents/file/{name}")
+@app.get("/api/documents/file/{name}", dependencies=[Depends(require_admin)])
 def download_document(name: str):
     if not re.match(r"^[A-Za-z0-9_\-]+\.(docx|xlsx)$", name):
         raise HTTPException(400, "Érvénytelen fájlnév.")
@@ -505,6 +539,7 @@ def read_settings():
         s = get_settings(conn)
     out = {k: v for k, v in s.items() if k in PUBLIC_SETTING_KEYS}
     out["admin_pin_set"] = "1" if s.get("admin_pin") else "0"
+    out["pin_setup_done"] = "1" if s.get("pin_setup_done") == "1" or s.get("admin_pin") else "0"
     return out
 
 
@@ -512,6 +547,14 @@ def read_settings():
 def write_settings(data: SettingsIn):
     allowed = PUBLIC_SETTING_KEYS | {"admin_pin"}
     vals = dict(data.values)
+    clear_pin = vals.pop("admin_pin_clear", "0") == "1"
+    if "admin_pin" in vals:
+        if not vals["admin_pin"].strip():
+            vals.pop("admin_pin")                       # üres = nem változik
+        elif not re.fullmatch(r"\d{4,32}", vals["admin_pin"].strip()):
+            raise HTTPException(400, "A PIN legalább 4 számjegy legyen (csak számok).")
+        else:
+            vals["admin_pin"] = db.hash_pin(vals["admin_pin"].strip())
     if "seq_reset" in vals and vals["seq_reset"] not in logic.SEQ_RESET_MODES:
         raise HTTPException(400, "Érvénytelen sorszám-újrakezdési mód.")
     if "time_rounding" in vals and vals["time_rounding"] not in logic.ROUNDING_MODES:
@@ -537,6 +580,11 @@ def write_settings(data: SettingsIn):
             if k in allowed:
                 conn.execute("INSERT INTO settings(key, value) VALUES(?, ?) "
                              "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (k, str(v).strip()))
+        if clear_pin:                                   # a require_admin már ellenőrizte a jelenlegi PIN-t
+            conn.execute("UPDATE settings SET value = '' WHERE key = 'admin_pin'")
+        if clear_pin or "admin_pin" in vals:
+            conn.execute("INSERT INTO settings(key, value) VALUES('pin_setup_done', '1') "
+                         "ON CONFLICT(key) DO UPDATE SET value = '1'")
     return read_settings()
 
 
@@ -552,6 +600,14 @@ def printer_ports():
 
 @app.post("/api/print-image")
 async def print_image(data: PrintImageIn):
+    if len(data.image) > MAX_IMAGE_CHARS:
+        raise HTTPException(400, "Túl nagy kép (legfeljebb 2 MB).")
+    try:
+        w, h = printer.decode_data_url(data.image).size          # csak a fejlécet olvassa, a képet nem tölti be teljesen
+    except Exception:  # noqa: BLE001
+        raise HTTPException(400, "A kép nem olvasható.")
+    if w > 384 or h > 800:
+        raise HTTPException(400, "A kép legfeljebb 384×800 pixel lehet.")
     with get_conn() as conn:
         s = get_settings(conn)
     try:

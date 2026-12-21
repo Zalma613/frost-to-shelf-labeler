@@ -520,3 +520,7 @@ textarea.input { padding: 12px 16px; resize: vertical; line-height: 1.4; }
 .row:has(.row-actions) { flex-wrap: wrap; }
 .row-actions { flex-basis: 100%; display: flex; gap: 10px; }
 .row-actions .btn { flex: 1; }
+
+.lock-login, .lock-setup { display: flex; flex-direction: column; gap: 14px; align-items: center; width: 100%; }
+.lock .lock-setup, .lock.setup .lock-login { display: none; }
+.lock.setup .lock-setup { display: flex; }

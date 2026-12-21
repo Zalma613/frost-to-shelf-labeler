@@ -42,6 +42,13 @@ python run.py
 Ezután a tablet Chrome böngészőjében nyisd meg a `http://localhost:8000` címet. Localhoston a kamera és a Web Bluetooth HTTPS nélkül is működik.
 > Megjegyzés: Termuxon a `pydantic-core` és a `cryptography` fordítása hosszú lehet. Ha gond van vele, egy kis Windows/Linux gép egyszerűbb és stabilabb megoldás.
 
+### Hálózat és biztonság
+- A szerver alapból a **teljes helyi hálózaton** elérhető (`0.0.0.0`). Aki eléri a gépet, az eléri az alkalmazást is.
+- Ha csak ugyanazon a gépen használod, indítsd így: `python run.py --host 127.0.0.1`.
+- Tableten, másik gépről érve használd a `--https` kapcsolót (lásd lent, `make_cert.py`).
+- **Vezetői PIN:** első indításkor kötelező beállítani (legalább 4 számjegy). A PIN hash-elve tárolódik, 5 hibás próba után az IP-t 60 mp-re zárolja (majd duplázódva, legfeljebb 15 percre). A Beállításokban kikapcsolható.
+- PIN kell: termékek módosítása/törlése, beállítások, havi napló letöltése és újraépítése, egyedi matrica nyomtatása.
+
 ### HTTPS (ha a tablet egy másik gépen futó szervert ér el)
 A kamera és a Web Bluetooth csak HTTPS-en vagy `localhost` címen működik.
 ```sh

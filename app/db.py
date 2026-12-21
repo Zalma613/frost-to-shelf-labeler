@@ -77,6 +77,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "label_rotate_180": "0",
     "label_pad_to_head": "0",         # keskenyebb címkénél középre igazítás a 384 px-es fejen
     "admin_pin": "",
+    "pin_setup_done": "0",            # 1 = a PIN-t már beállították (vagy tudatosan kikapcsolták): nincs kötelező beállítás
     "allow_learning_without_pin": "1",
 }
 
@@ -142,8 +143,36 @@ def _migrate(conn: sqlite3.Connection) -> None:
     for name, ddl in LOG_COLUMNS.items():
         if name not in cols:
             conn.execute(f"ALTER TABLE thaw_logs ADD COLUMN {name} {ddl}")
+    _hash_plain_pin(conn)
     # a „nearest” kerekítés megszűnt (a fogyaszthatóságot felfelé is kerekítette)
     conn.execute("UPDATE settings SET value = 'safe' WHERE key = 'time_rounding' AND value = 'nearest'")
+
+
+PIN_ITERATIONS = 200_000
+
+
+def hash_pin(pin: str, salt: bytes | None = None) -> str:
+    import hashlib, os
+    salt = salt or os.urandom(16)
+    h = hashlib.pbkdf2_hmac("sha256", pin.encode(), salt, PIN_ITERATIONS)
+    return f"pbkdf2${PIN_ITERATIONS}${salt.hex()}${h.hex()}"
+
+
+def verify_pin(pin: str, stored: str) -> bool:
+    import hashlib, hmac
+    try:
+        _, it, salt, h = stored.split("$")
+        calc = hashlib.pbkdf2_hmac("sha256", pin.encode(), bytes.fromhex(salt), int(it))
+        return hmac.compare_digest(calc, bytes.fromhex(h))
+    except (ValueError, TypeError):
+        return False
+
+
+def _hash_plain_pin(conn: sqlite3.Connection) -> None:
+    """A régi, nyers PIN-t egyszer hash-re cseréli."""
+    r = conn.execute("SELECT value FROM settings WHERE key = 'admin_pin'").fetchone()
+    if r and r["value"] and not r["value"].startswith("pbkdf2$"):
+        conn.execute("UPDATE settings SET value = ? WHERE key = 'admin_pin'", (hash_pin(r["value"]),))
 
 
 def get_settings(conn: sqlite3.Connection) -> dict[str, str]:
