@@ -1,23 +1,12 @@
 """Indítás: python run.py [--port 8000] [--https]"""
 import argparse
-import socket
 from pathlib import Path
 
 import uvicorn
 
+from app.netinfo import local_ips
+
 BASE = Path(__file__).resolve().parent
-
-
-def local_ips() -> list[str]:
-    ips = set()
-    try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("10.255.255.255", 1))
-        ips.add(s.getsockname()[0])
-        s.close()
-    except OSError:
-        pass
-    return sorted(ips)
 
 
 def main() -> None:

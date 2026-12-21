@@ -716,3 +716,12 @@ def test_a4_print_mode_settings(client):
     assert client.put("/api/settings", json={"values": {"a4_cols": "0"}}).status_code == 400
     assert client.put("/api/settings", json={"values": {"a4_rows": "99"}}).status_code == 400
     assert client.put("/api/settings", json={"values": {"print_mode": "nope"}}).status_code == 400
+
+
+def test_connect_info_lists_lan_urls(client, monkeypatch):
+    from app import netinfo
+    monkeypatch.setattr(netinfo, "local_ips", lambda: ["192.168.1.20"])
+    r = client.get("/api/connect-info")
+    assert r.status_code == 200
+    assert r.json()["urls"] == ["http://192.168.1.20:80"] or r.json()["urls"][0].startswith("http://192.168.1.20:")
+    assert (BASE_STATIC := __import__("pathlib").Path(__file__).resolve().parent.parent / "static" / "vendor" / "qrcode.mjs").exists()

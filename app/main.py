@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import db, documents, logic, printer
+from . import db, documents, logic, netinfo, printer
 from .db import BASE_DIR, DATA_DIR, get_conn, get_settings, init_db, row_to_log, row_to_product
 
 @asynccontextmanager
@@ -726,6 +726,13 @@ def compute_version() -> str:
 
 
 APP_VERSION = compute_version()
+
+
+@app.get("/api/connect-info")
+def connect_info(request: Request):
+    """A szerver helyi hálózati címei: ezeket kódolja a Beállítások QR-kódja a telefonos megnyitáshoz."""
+    port = request.url.port or (443 if request.url.scheme == "https" else 80)
+    return {"urls": [f"{request.url.scheme}://{ip}:{port}" for ip in netinfo.local_ips()]}
 
 
 @app.get("/api/version")

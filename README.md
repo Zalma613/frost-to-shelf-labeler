@@ -61,6 +61,10 @@ python run.py --https
 ```
 Az első megnyitáskor a böngésző figyelmeztet. A „Speciális → Tovább” gombbal mehetsz tovább.
 
+## Megnyitás telefonról (QR)
+
+A Beállítások alján a „Megnyitás telefonon” kártya a szerver helyi hálózati címét mutatja QR-kódként. A telefon kamerájával beolvasva megnyílik az app (ugyanazon a Wi-Fi-n). A kód a böngészőben készül, internet nem kell hozzá; a QR-könyvtár a `static/vendor/` mappában van (MIT). Ha több hálózati kártya van, a kód az elsőt kódolja, a többi címet szövegként is kiírja.
+
 ## Frissítés
 
 Új verzió telepítése után a felület magától jelzi a változást („Új verzió érhető el” sáv). **Ennél a frissítésnél egyszer** viszont minden tableten és telefonon kényszerített újratöltés kell, mert a régi verzió még a `no-cache` fejléc nélkül került a böngésző gyorsítótárába, és az ilyen gépeken a régi JS fut (a frissítési sáv sem jelenik meg):
