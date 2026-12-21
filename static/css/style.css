@@ -326,6 +326,10 @@ input[type=range] { accent-color: var(--ink); width: 100%; min-height: 36px; }
 .exp-row .input { flex: 1; }
 .exp-suggest { display: flex; align-items: center; gap: 8px; margin-top: 8px; padding: 8px 12px; border-radius: 12px; background: color-mix(in srgb, var(--accent, #2f7fb5) 14%, transparent); font-weight: 600; }
 .exp-suggest span { flex: 1; }
+.scan-actions { display: flex; gap: 10px; }
+.scan-actions .btn { flex: 1; }
+.scan-msg { font-weight: 600; color: #ffd24a; }
+.scan-debug { margin: 0; text-align: left; font: 12px/1.4 ui-monospace, monospace; color: #9fe3a8; white-space: pre-wrap; }
 .scan-cancel { color: #fff; border: 1px solid rgba(255,255,255,.4); background: transparent; }
 
 @media (prefers-reduced-motion: reduce) {

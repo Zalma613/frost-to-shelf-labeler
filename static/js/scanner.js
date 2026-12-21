@@ -5,6 +5,8 @@ const FORMATS = ["ean_13", "ean_8", "code_128", "upc_a", "upc_e", "itf", "code_3
 import { readExpiry } from "./ocr.js";
 const H5_URL = "/static/vendor/html5-qrcode.min.js";
 
+const stats = { fps: 0, frames: 0, tries: 0, regions: 0, sharp: 0, mean: 0, err: "", mode: "", dec: "", size: "" };
+let paused = false, photoIn, msgEl, dbgEl;
 let overlay, video, stream, rafId, h5, resolveFn, torchBtn, titleEl, lastFrame = null;
 
 function ensureOverlay() {
@@ -16,12 +18,21 @@ function ensureOverlay() {
       <div class="scan-title hidden"></div>
       <div class="scan-view"><video playsinline muted></video><div id="h5reader"></div><div class="scan-line"></div>
         <button type="button" class="scan-torch hidden" aria-label="Vaku">Vaku</button></div>
-      <button type="button" class="btn btn-ghost scan-cancel">Mégse</button>
+      <div class="scan-msg hidden"></div>
+      <div class="scan-actions"><button type="button" class="btn btn-go scan-photo">Fotó</button>
+        <button type="button" class="btn btn-ghost scan-cancel">Mégse</button></div>
+      <input type="file" accept="image/*" capture="environment" class="hidden scan-file">
+      <pre class="scan-debug hidden"></pre>
     </div>`;
   document.body.appendChild(overlay);
   video = overlay.querySelector("video");
   overlay.querySelector(".scan-cancel").addEventListener("click", () => finish(null));
   torchBtn = overlay.querySelector(".scan-torch");
+  msgEl = overlay.querySelector(".scan-msg"); dbgEl = overlay.querySelector(".scan-debug");
+  photoIn = overlay.querySelector(".scan-file");
+  overlay.querySelector(".scan-photo").addEventListener("click", () => { paused = true; photoIn.value = ""; photoIn.click(); });
+  photoIn.addEventListener("change", onPhoto);
+  photoIn.addEventListener("cancel", () => { paused = false; });
   titleEl = overlay.querySelector(".scan-title");
 }
 
@@ -210,6 +221,9 @@ function refineRect(img) {
     let acc = 0; for (let y = y0; y < Math.min(h - 1, y0 + S); y++) acc += L(x + 1, y) - L(x - 1, y);
     ex[x] += Math.abs(acc);
   }
+  // egyetlen nagyon erős oszlop (a címke vagy doboz széle) ne nyomja el a vonalakat: a felső értékeket levágjuk
+  const sorted = Array.from(ex).filter((v) => v > 0).sort((p, q) => p - q);
+  if (sorted.length) { const cap = sorted[Math.floor(sorted.length * 0.9)] * 1.5; for (let x = 0; x < w; x++) if (ex[x] > cap) ex[x] = cap; }
   const mxE = Math.max(...ex);
   if (mxE <= 0) return null;
   for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) if (ex[x] > mxE * 0.25) ey[y] += Math.abs(L(x + 1, y) - L(x - 1, y));
@@ -310,7 +324,7 @@ async function decodeFrame(src, sw, sh, decode, alive = () => true, budget = 350
     const angs = [[phi, 0], [phi, Math.PI]];
     for (const dd of [0.5, -0.5, 1, -1, 1.5, -1.5, 2, -2, 3, -3, 5, -5]) angs.push([phi + dd * DEG, 0]);
     if (Math.abs(phi - r.phi) > 1.5 * DEG) for (const dd of [0, 1, -1]) angs.push([r.phi + dd * DEG, 0]);
-    for (const [ph, dp] of angs) for (const big of bigs) out.push({ big, ang: ph + dp });
+    for (const [ph, dp] of angs) for (const big of bigs) out.push({ big, ang: ph + dp, r });
     return out;
   });
   // szögszint szerint sorban: előbb minden terület a legvalószínűbb szöggel, aztán a következő szögekkel (így nem ragad egy területnél)
@@ -322,11 +336,20 @@ async function decodeFrame(src, sw, sh, decode, alive = () => true, budget = 350
     for (const sp of specs) {
       tries.push(() => {
         const dsk = deskew(src, sp.big, sp.ang);
+        const rects = [];
         const t = refineRect(dsk);
-        if (!t) return null;
-        const px = Math.round(t.w * 0.05);                     // az első/utolsó vonal ne vágódjon le: kissé szélesebb változat is
-        const wide = { x: Math.max(0, t.x - px), y: t.y, w: Math.min(dsk.width - Math.max(0, t.x - px), t.w + 2 * px), h: t.h };
-        return [() => cropRect(dsk, t, work, !gray), () => cropRect(dsk, wide, work, !gray)];
+        if (t) {
+          const px = Math.round(t.w * 0.05);                   // az első/utolsó vonal ne vágódjon le: kissé szélesebb változat is
+          rects.push(t, { x: Math.max(0, t.x - px), y: t.y, w: Math.min(dsk.width - Math.max(0, t.x - px), t.w + 2 * px), h: t.h });
+        }
+        {   // maga a megtalált terület (a finomítás néha mellé fog: címke széle, szomszédos szöveg) – a forgatás középpontjából számolva
+          const r = sp.r, b = sp.big, dx = r.x + r.w / 2 - (b.x + b.w / 2), dy = r.y + r.h / 2 - (b.y + b.h / 2);
+          const c = Math.cos(-sp.ang), sn = Math.sin(-sp.ang);
+          const cx = dsk.width / 2 + dx * c - dy * sn, cy = dsk.height / 2 + dx * sn + dy * c;
+          const q = 0.04 * r.w;
+          for (const m of [q, 3 * q]) rects.push({ x: Math.max(0, cx - r.w / 2 - m), y: Math.max(0, cy - r.h / 2 - m / 2), w: Math.min(dsk.width, r.w + 2 * m), h: Math.min(dsk.height, r.h + m) });
+        }
+        return rects.map((rc) => () => cropRect(dsk, rc, work, !gray));
       });
     }
   }
@@ -335,6 +358,7 @@ async function decodeFrame(src, sw, sh, decode, alive = () => true, budget = 350
     tries.push(() => deskew(src, { x: sw * 0.1, y: sh * 0.1, w: sw * 0.8, h: sh * 0.8 }, ang * DEG));
   }
   const t0 = performance.now();
+  stats.regions = uniq.length;
   for (const make of tries) {
     if (!alive() || performance.now() - t0 > budget) return null;   // lejárt az idő: új képkocka jön, a legígéretesebb próbák elölről
     try {
@@ -342,6 +366,7 @@ async function decodeFrame(src, sw, sh, decode, alive = () => true, budget = 350
       if (!out) continue;
       for (const item of Array.isArray(out) ? out : [out]) {
         const cv = typeof item === "function" ? item() : item;
+        stats.tries++;
         const t = await decode(cv); if (t && plausible(t)) return t;
       }
     } catch { /* következő kivágás */ }
@@ -425,6 +450,40 @@ async function getStream() {
   }
 }
 
+const debugOn = () => localStorage.getItem("scanDebug") === "1";
+function showDebug() {
+  if (!dbgEl) return;
+  dbgEl.classList.toggle("hidden", !debugOn());
+  if (!debugOn()) return;
+  dbgEl.textContent = `${stats.mode} · ${stats.dec}\nkocka: ${stats.frames} (${stats.fps}/s) ${stats.size}\nkísérlet: ${stats.tries} · terület: ${stats.regions}\néles: ${stats.sharp} · fény: ${stats.mean}\nhiba: ${stats.err || "–"}`;
+}
+
+function setMsg(t) { msgEl.textContent = t || ""; msgEl.classList.toggle("hidden", !t); }
+
+/** Fotó a készülék saját kamera-alkalmazásából (teljes felbontás, éles): ezt fejtjük meg. */
+async function onPhoto() {
+  const file = photoIn.files?.[0];
+  if (!file) { paused = false; return; }
+  setMsg("Feldolgozás…");
+  try {
+    const bmp = await createImageBitmap(file);
+    const k = Math.min(1, 2600 / Math.max(bmp.width, bmp.height));
+    const c = document.createElement("canvas"); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+    if (stats.mode === "code") {
+      decoder = decoder || await makeDecoder();
+      const t = await decodeFrame(c, c.width, c.height, decoder, () => !!resolveFn, 9000);
+      if (t) { lastFrame = c; return finish(t); }
+      setMsg("Nem találtam vonalkódot. Próbáld közelebbről.");
+    } else {
+      const r = await readExpiry(c, c.width, c.height);
+      if (r.date) return finish({ date: r.date });
+      setMsg("Nem találtam dátumot. Próbáld közelebbről.");
+    }
+  } catch (e) { stats.err = String(e?.message || e); setMsg("A fotót nem sikerült feldolgozni."); }
+  paused = false;
+}
+
 async function startCamera(mode) {
   video.style.display = "block";
   overlay.querySelector("#h5reader").style.display = "none";
@@ -435,34 +494,43 @@ async function startCamera(mode) {
   const trk = setupTrack();
   let miss = 0, best = 0, skipped = 0, dark = 0, lastStill = performance.now(), seen = null;
   const alive = () => !!resolveFn;
+  let fpsT = performance.now(), fpsN = 0;
+  stats.mode = mode; stats.dec = mode === "code" ? ("BarcodeDetector" in window ? "BarcodeDetector" : "html5-qrcode") : "OCR";
+  stats.frames = 0; stats.tries = 0; stats.err = "";
   const loop = async () => {
     while (alive()) {
-      if (video.readyState >= 2 && video.videoWidth) {
-        const snap = snapshot();
-        const st = frameStats(snap, snap.width, snap.height);
-        dark = st.mean < 55 ? dark + 1 : 0;
-        if (dark >= 3) trk.torch?.auto(true);
-        best = Math.max(best * 0.97, st.sharp);
-        if (st.sharp < 0.5 * best && skipped < 3) { skipped++; await new Promise((r) => setTimeout(r, 80)); continue; }   // életlen kocka: kihagyjuk
-        skipped = 0;
-        let frames = [snap];
-        if (performance.now() - lastStill > 4000) {           // egy ideje nincs találat: éles állókép a kamerától
-          lastStill = performance.now();
-          const still = await stillPhoto(trk.track);
-          if (still) frames = [still, snap];
-        }
-        for (const f of frames) {
-          if (mode === "code") {
-            const t = await decodeFrame(f, f.width, f.height, decoder, alive);
-            if (t) { lastFrame = f; return finish(t); }
-          } else {
-            const r = await readExpiry(f, f.width, f.height).catch(() => null);
-            if (r?.date) { if (seen === r.date) return finish({ date: r.date }); seen = r.date; }   // kétszer ugyanaz: elfogadjuk
+      try {
+        if (!paused && video.readyState >= 2 && video.videoWidth) {
+          const snap = snapshot();
+          stats.size = `${snap.width}x${snap.height}`; stats.frames++;
+          if (performance.now() - fpsT > 1000) { stats.fps = fpsN; fpsN = 0; fpsT = performance.now(); } fpsN++;
+          const st = frameStats(snap, snap.width, snap.height);
+          stats.sharp = Math.round(st.sharp); stats.mean = Math.round(st.mean);
+          dark = st.mean < 55 ? dark + 1 : 0;
+          if (dark >= 3) trk.torch?.auto(true);
+          best = Math.max(best * 0.97, st.sharp);
+          if (st.sharp < 0.5 * best && skipped < 3) { skipped++; await new Promise((r) => setTimeout(r, 80)); continue; }   // életlen kocka: kihagyjuk
+          skipped = 0;
+          let frames = [snap];
+          if (performance.now() - lastStill > 4000) {           // egy ideje nincs találat: éles állókép a kamerától
+            lastStill = performance.now();
+            const still = await stillPhoto(trk.track);
+            if (still) frames = [still, snap];
           }
-          if (!alive()) return;
+          for (const f of frames) {
+            if (mode === "code") {
+              const t = await decodeFrame(f, f.width, f.height, decoder, alive);
+              if (t) { lastFrame = f; return finish(t); }
+            } else {
+              const r = await readExpiry(f, f.width, f.height).catch((e) => { stats.err = String(e?.message || e); return null; });
+              if (r?.date) { if (seen === r.date) return finish({ date: r.date }); seen = r.date; }   // kétszer ugyanaz: elfogadjuk
+            }
+            if (!alive()) return;
+          }
+          if (trk.nextZoom && ++miss % 2 === 0) trk.nextZoom();
         }
-        if (trk.nextZoom && ++miss % 2 === 0) trk.nextZoom();
-      }
+      } catch (e) { stats.err = String(e?.message || e); }      // egy hibás kocka ne állítsa le a hurkot
+      showDebug();
       await new Promise((r) => setTimeout(r, 120));
     }
   };
@@ -489,7 +557,7 @@ async function openScanner(mode, title) {
   }
   titleEl.textContent = title || ""; titleEl.classList.toggle("hidden", !title);
   torchBtn.classList.add("hidden"); torchBtn.classList.remove("on");
-  lastFrame = null;
+  lastFrame = null; paused = false; setMsg("");
   overlay.classList.remove("hidden");
   const p = new Promise((res) => { resolveFn = res; });
   try {

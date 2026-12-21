@@ -794,3 +794,26 @@ def test_expiry_date_parser_js():
         pytest.skip("nincs node")
     r = subprocess.run([node, str(pathlib.Path(__file__).parent / "dateparse_check.mjs")], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_scanner_reads_real_gs1_photo():
+    """A kamerás olvasó a valódi, nagy GS1-128 fotót is megfejti (korábban a finomító mellé fogott)."""
+    import shutil, subprocess, pathlib, socket, sys, time
+    node = shutil.which("node")
+    npm = shutil.which("npm")
+    if not node or not npm:
+        pytest.skip("nincs node")
+    root = subprocess.run([npm, "root", "-g"], capture_output=True, text=True).stdout.strip()
+    if not (pathlib.Path(root) / "playwright").exists():
+        pytest.skip("nincs playwright")
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
+    repo = pathlib.Path(__file__).parent.parent
+    srv = subprocess.Popen([sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1"], cwd=repo,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        time.sleep(1)
+        r = subprocess.run([node, str(pathlib.Path(__file__).parent / "scan_check.js"), str(port)], capture_output=True,
+                           text=True, env={**__import__("os").environ, "NODE_PATH": root}, timeout=60)
+        assert r.returncode == 0, r.stdout + r.stderr
+    finally:
+        srv.terminate()

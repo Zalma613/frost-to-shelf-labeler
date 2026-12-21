@@ -894,6 +894,8 @@ function drawSettingsPreview() {
   const v = settingsFromForm();
   renderLabel($("#sCanvas"), sampleLines(v.label_template), { ...state.settings, ...v });
 }
+$("#scanDebug").checked = localStorage.getItem("scanDebug") === "1";
+$("#scanDebug").addEventListener("change", (e) => localStorage.setItem("scanDebug", e.target.checked ? "1" : "0"));
 $("#tplReset").addEventListener("click", () => { $("#settingsForm").elements.label_template.value = ""; drawSettingsPreview(); });
 async function loadConnectQr() {
   const cv = $("#qrCanvas"), txt = $("#qrUrl");
