@@ -338,6 +338,35 @@ def logs_today():
     return logs_for_day(logic.now().date())
 
 
+def _deadline(l: dict) -> datetime:
+    return datetime.fromisoformat(l.get("label_consume_until") or l["consume_until"])
+
+
+@app.get("/api/logs/active")
+def logs_active():
+    """A pulton lévő (még le nem zárt) tételek, a legközelebbi határidővel elöl (a lejártak is)."""
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM thaw_logs WHERE status = 'open'").fetchall()
+    return sorted((row_to_log(r) for r in rows), key=_deadline)
+
+
+class CloseIn(BaseModel):
+    status: Literal["used", "discarded"]
+
+
+@app.post("/api/logs/{log_id}/close")
+def close_log(log_id: int, data: CloseIn):
+    with get_conn() as conn:
+        row = conn.execute("SELECT status FROM thaw_logs WHERE id = ?", (log_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "A bejegyzés nem található.")
+        if row["status"] != "open":
+            raise HTTPException(409, "Ez a tétel már le van zárva.")
+        conn.execute("UPDATE thaw_logs SET status = ?, closed_at = ? WHERE id = ?",
+                     (data.status, logic.now().isoformat(), log_id))
+        return row_to_log(conn.execute("SELECT * FROM thaw_logs WHERE id = ?", (log_id,)).fetchone())
+
+
 @app.get("/api/logs")
 def logs(day: Optional[date] = None):
     return logs_for_day(day or logic.now().date())

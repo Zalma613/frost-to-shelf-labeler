@@ -315,3 +315,20 @@ def test_label_toggles_settings(client):
     assert s["label_watermark"] == "0" and s["label_brand_mark"] == "1"
     assert client.put("/api/settings", json={"values": {"label_watermark": "2"}}).status_code == 400
     assert client.put("/api/settings", json={"values": {"label_watermark": "1"}}).json()["label_watermark"] == "1"
+
+
+def test_active_list_and_close(client):
+    pid = _prod(client)
+    ids = [client.post("/api/thaw", json={"product_id": pid}).json()["log"]["id"] for _ in range(2)]
+    # az egyik tétel tegnapi, a másiknál lejárt a határidő
+    old = (logic.now() - timedelta(days=9)).isoformat()
+    soon = (logic.now() + timedelta(hours=2)).isoformat()
+    with db.get_conn() as conn:
+        conn.execute("UPDATE thaw_logs SET removed_at=?, label_consume_until=?, consume_until=? WHERE id=?", (old, soon, soon, ids[0]))
+    act = client.get("/api/logs/active").json()
+    assert [l["id"] for l in act][0] == ids[0] and len(act) == 2        # a tegnapi tétel is látszik, határidő szerint rendezve
+    r = client.post(f"/api/logs/{ids[0]}/close", json={"status": "discarded"}).json()
+    assert r["status"] == "discarded" and r["closed_at"]
+    assert [l["id"] for l in client.get("/api/logs/active").json()] == [ids[1]]
+    assert client.post(f"/api/logs/{ids[0]}/close", json={"status": "used"}).status_code == 409
+    assert client.post(f"/api/logs/{ids[1]}/close", json={"status": "bad"}).status_code == 422

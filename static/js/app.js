@@ -497,11 +497,16 @@ const logRow = (l) => { const due = l.label_consume_until || l.consume_until, ds
           <span class="meta">Fogy.: <span class="due-txt">${fmtFull(due)}</span>${ds ? `<span class="due-chip ${ds.cls}">${ds.text}</span>` : ""}${l.factory_expiry ? ` · gyári: ${esc(l.factory_expiry.replaceAll("-", "."))}.` : ""}</span></span>
         <button type="button" class="icon-btn" data-reprint="${l.id}" aria-label="Újranyomtatás: ${esc(l.product_name)} #${esc(l.thaw_code)}"><svg class="ico"><use href="#i-print"/></svg></button>
       </div>`; };
+const activeRow = (l) => logRow(l).replace(/<\/div>\s*$/, `
+        <div class="row-actions">
+          <button type="button" class="btn btn-quiet btn-sm" data-close="used" data-id="${l.id}">Elfogyott</button>
+          <button type="button" class="btn btn-danger btn-sm" data-close="discarded" data-id="${l.id}">Kidobva</button>
+        </div></div>`);
 async function loadToday() {
   try {
-    state.todayLogs = await api("/api/logs/today");
+    state.todayLogs = await api("/api/logs/active");
     $("#todayHead").classList.toggle("hidden", !state.todayLogs.length);
-    $("#todayList").innerHTML = state.todayLogs.map(logRow).join("");
+    $("#todayList").innerHTML = state.todayLogs.map(activeRow).join("");
   } catch { /* a főképernyő enélkül is használható */ }
 }
 async function loadLog() {
@@ -537,6 +542,19 @@ for (const id of ["#dlDocx", "#dlXlsx"]) {
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   });
 }
+$("#todayList").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-close]");
+  if (!b) return;
+  const l = state.todayLogs.find((x) => x.id === Number(b.dataset.id));
+  const used = b.dataset.close === "used";
+  const ok = await ask({
+    title: used ? "Elfogyott?" : "Kidobva?", text: `${l.product_name} #${l.thaw_code} lekerül a pultról.`,
+    buttons: used ? ["Elfogyott", "Mégse"] : ["Mégse", "Kidobva"], kind: used ? "ok" : "err" });
+  if ((used && ok !== 0) || (!used && ok !== 1)) return;
+  try { await api(`/api/logs/${l.id}/close`, { method: "POST", body: { status: b.dataset.close } }); toast(used ? "Elfogyott" : "Kidobva"); }
+  catch (err) { toast(err.message, "err"); }
+  loadToday();
+});
 [$("#logList"), $("#todayList")].forEach((list) => list.addEventListener("click", async (e) => {
   const b = e.target.closest("[data-reprint]");
   if (!b) return;
