@@ -396,12 +396,6 @@ function setupTrack() {
     torchBtn.onclick = () => { manual = true; set(!on); };
     out.torch = { auto: (dark) => { if (!manual && dark && !on) set(true); } };
   }
-  if (caps.zoom && caps.zoom.max > caps.zoom.min) {
-    const { min, max } = caps.zoom;
-    const steps = [1, 1.6, 2.5, 4].map((m) => Math.min(max, min * m)).filter((v, i, a) => a.indexOf(v) === i);
-    let i = 0;
-    out.nextZoom = () => { i = (i + 1) % steps.length; t.applyConstraints({ advanced: [{ zoom: steps[i] }] }).catch(() => {}); };
-  }
   return out;
 }
 
@@ -491,7 +485,7 @@ async function startCamera(mode) {
   video.srcObject = stream;
   await video.play();
   if (mode === "code") decoder = decoder || await makeDecoder();
-  const trk = setupTrack();
+  const trk = setupTrack();   // a nagyítást/lencsét nem váltogatjuk: iPhone-on ettől ugrálna a kamera
   let miss = 0, best = 0, skipped = 0, dark = 0, lastStill = performance.now(), seen = null;
   const alive = () => !!resolveFn;
   let fpsT = performance.now(), fpsN = 0;
@@ -527,8 +521,7 @@ async function startCamera(mode) {
             }
             if (!alive()) return;
           }
-          if (trk.nextZoom && ++miss % 2 === 0) trk.nextZoom();
-        }
+          }
       } catch (e) { stats.err = String(e?.message || e); }      // egy hibás kocka ne állítsa le a hurkot
       showDebug();
       await new Promise((r) => setTimeout(r, 120));
