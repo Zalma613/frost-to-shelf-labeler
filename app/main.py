@@ -367,6 +367,45 @@ def close_log(log_id: int, data: CloseIn):
         return row_to_log(conn.execute("SELECT * FROM thaw_logs WHERE id = ?", (log_id,)).fetchone())
 
 
+DATE_LIKE = re.compile(r"\d{4}\.\s?\d{2}\.\s?\d{2}")
+
+
+class CustomPrintIn(BaseModel):
+    lines: list[str] = Field(min_length=1, max_length=4)
+    quantity: int = Field(1, ge=1, le=99)
+
+    @field_validator("lines")
+    @classmethod
+    def _lines(cls, v):
+        v = [l.strip() for l in v if l and l.strip()]
+        if not v:
+            raise ValueError("Írj be legalább egy sort.")
+        if any(len(l) > 40 for l in v):
+            raise ValueError("Egy sor legfeljebb 40 karakter lehet.")
+        return v
+
+
+@app.post("/api/custom-print", dependencies=[Depends(require_admin)])
+def custom_print(data: CustomPrintIn):
+    """Egyedi (szabad szöveges) matrica: naplózva, vezetői PIN-nel. Határidős matrica csak kiolvasztásból jöhet."""
+    if any(DATE_LIKE.search(l) for l in data.lines):
+        raise HTTPException(400, "Határidős matricát csak kiolvasztásból lehet nyomtatni.")
+    now = logic.now().isoformat()
+    with get_conn() as conn:
+        cur = conn.execute("INSERT INTO custom_prints(lines, quantity, printed_at, created_at) VALUES (?,?,?,?)",
+                           ("\n".join(data.lines), data.quantity, now, now))
+    return {"id": cur.lastrowid, "lines": data.lines, "quantity": data.quantity, "printed_at": now}
+
+
+@app.get("/api/custom-prints")
+def custom_prints(day: Optional[date] = None):
+    day = day or logic.now().date()
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM custom_prints WHERE printed_at LIKE ? ORDER BY id DESC",
+                            (day.isoformat() + "%",)).fetchall()
+    return [{**dict(r), "lines": r["lines"].split("\n")} for r in rows]
+
+
 @app.get("/api/logs")
 def logs(day: Optional[date] = None):
     return logs_for_day(day or logic.now().date())

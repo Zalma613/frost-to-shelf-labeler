@@ -47,6 +47,15 @@ CREATE TABLE IF NOT EXISTS thaw_logs (
 );
 CREATE INDEX IF NOT EXISTS idx_logs_removed ON thaw_logs(removed_at);
 
+CREATE TABLE IF NOT EXISTS custom_prints (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    lines      TEXT NOT NULL,
+    quantity   INTEGER NOT NULL DEFAULT 1,
+    printed_at TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_custom_printed ON custom_prints(printed_at);
+
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT

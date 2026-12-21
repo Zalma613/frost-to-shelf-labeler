@@ -295,20 +295,22 @@ $$("[data-qty]").forEach((b) => b.addEventListener("click", () => {
 }));
 
 /** Saját párbeszédablak a böngésző confirm() helyett. Visszaadja a választott gomb indexét. */
-function ask({ title, text, buttons, kind = "ok" }) {
+let askValue = "";
+function ask({ title, text, buttons, kind = "ok", input = null }) {
   return new Promise((resolve) => {
     const d = document.createElement("dialog");
     d.className = `modal ${kind}`;
     d.innerHTML = `<svg class="ico modal-ico"><use href="${kind === "err" ? "#i-alert" : "#i-check"}"/></svg>
       <h2>${esc(title)}</h2><p>${esc(text || "")}</p>
+      ${input ? `<input class="input pin modal-input" type="${input.type || "text"}" inputmode="${input.inputmode || "text"}" placeholder="${esc(input.placeholder || "")}" aria-label="${esc(input.placeholder || title)}">` : ""}
       <div class="modal-actions">${buttons.map((b, i) => `<button type="button" class="btn ${i === 0 ? "btn-go" : "btn-quiet"}" data-i="${i}">${esc(b)}</button>`).join("")}</div>`;
     let done = false;
-    const close = (i) => { if (done) return; done = true; d.close(); d.remove(); resolve(i); };
+    const close = (i) => { if (done) return; done = true; askValue = $(".modal-input", d)?.value || ""; d.close(); d.remove(); resolve(i); };
     d.addEventListener("click", (e) => { const b = e.target.closest("[data-i]"); if (b) close(Number(b.dataset.i)); });
     d.addEventListener("cancel", (e) => { e.preventDefault(); close(buttons.length - 1); });
     document.body.appendChild(d);
     d.showModal();
-    $("[data-i]", d).focus();
+    ($(".modal-input", d) || $("[data-i]", d)).focus();
   });
 }
 
@@ -465,15 +467,28 @@ $$("[data-xqty]").forEach((b) => b.addEventListener("click", () => {
   state.customQty = Math.max(1, Math.min(99, state.customQty + Number(b.dataset.xqty)));
   setNum($("#xQty"), state.customQty);
 }));
+/** Vezetői PIN-t igénylő hívás: 401 esetén PIN-t kér, és egyszer újrapróbálja. */
+async function withPin(call) {
+  try { return await call(); }
+  catch (e) {
+    if (e.status !== 401) throw e;
+    const r = await ask({ title: "Vezetői PIN", text: "Egyedi matrica nyomtatásához PIN kell.", buttons: ["Belépés", "Mégse"], input: { type: "password", inputmode: "numeric", placeholder: "PIN-kód" } });
+    if (r !== 0) { const err = new Error("Megszakítva."); err.name = "NotFoundError"; throw err; }
+    sessionStorage.setItem("adminPin", askValue);
+    try { return await call(); } catch (e2) { if (e2.status === 401) sessionStorage.removeItem("adminPin"); throw e2; }
+  }
+}
 $("#xPrint").addEventListener("click", async () => {
   const btn = $("#xPrint");
   if (!customLines().some((l) => l.trim())) { toast("Írj be legalább egy sort.", "err"); shake($("#xL1")); return; }
   try {
     await ensurePrinterReady();
+    // naplózás (vezetői PIN-nel) még a nyomtatás előtt; a szerver elutasítja a határidős szöveget
+    const saved = await withPin(() => api("/api/custom-print", { method: "POST", body: { lines: customLines(), quantity: state.customQty } }));
     btn.disabled = true;
     const stage = $("#view-custom .printer-stage");
     stage.classList.remove("printing"); void stage.offsetWidth; stage.classList.add("printing");
-    const ok = await printLines(customLines(), state.customQty, (p) => setBtnProgress(btn, p, `Nyomtatás… ${Math.round(p * 100)}%`));
+    const ok = await printLines(saved.lines, state.customQty, (p) => setBtnProgress(btn, p, `Nyomtatás… ${Math.round(p * 100)}%`));
     toast(ok ? "Kinyomtatva" : "A nyomtatás ki van kapcsolva.", ok ? "ok" : "err");
   } catch (e) { if (e.name !== "NotFoundError") toast(e.message, "err"); }
   btn.disabled = false; setBtnProgress(btn, 0, "Nyomtatás");
@@ -517,6 +532,10 @@ async function loadLog() {
     const logs = await api(`/api/logs?day=${$("#logDay").value}`);
     state.logs = logs;
     $("#logList").innerHTML = logs.length ? logs.map(logRow).join("") : `<div class="empty">Nincs kiolvasztás ezen a napon.</div>`;
+    const cp = await api(`/api/custom-prints?day=${$("#logDay").value}`);
+    $("#customLog").classList.toggle("hidden", !cp.length);
+    $("#customLogList").innerHTML = cp.map((c) => `<div class="row"><span class="grow"><b>${esc(c.lines.join(" · "))}</b>
+      <span class="meta">${fmtFull(c.printed_at)} · ${c.quantity} db</span></span></div>`).join("");
     const docs = await api("/api/documents");
     $("#docFiles").innerHTML = docs.files.slice(0, 8).map((f) =>
       `<a class="row" href="/api/documents/file/${encodeURIComponent(f.name)}" download>

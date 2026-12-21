@@ -332,3 +332,18 @@ def test_active_list_and_close(client):
     assert [l["id"] for l in client.get("/api/logs/active").json()] == [ids[1]]
     assert client.post(f"/api/logs/{ids[0]}/close", json={"status": "used"}).status_code == 409
     assert client.post(f"/api/logs/{ids[1]}/close", json={"status": "bad"}).status_code == 422
+
+
+def test_custom_print_logged_and_protected(client):
+    client.put("/api/settings", json={"values": {"admin_pin": "1234"}})
+    body = {"lines": ["Allergén: tej", "Nyitva: ma"], "quantity": 2}
+    assert client.post("/api/custom-print", json=body).status_code == 401
+    h = {"X-Admin-Pin": "1234"}
+    assert client.post("/api/custom-print", json={"lines": ["Fogyasztható", "2099.01.01. 00:00"]}, headers=h).status_code == 400
+    assert client.post("/api/custom-print", json={"lines": ["x" * 41]}, headers=h).status_code == 422
+    r = client.post("/api/custom-print", json=body, headers=h)
+    assert r.status_code == 200
+    with db.get_conn() as conn:
+        row = conn.execute("SELECT * FROM custom_prints").fetchone()
+    assert row["lines"] == "Allergén: tej\nNyitva: ma" and row["quantity"] == 2
+    assert client.get("/api/custom-prints").json()[0]["lines"] == ["Allergén: tej", "Nyitva: ma"]
