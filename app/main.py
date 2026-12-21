@@ -138,6 +138,7 @@ class ThawIn(BaseModel):
     name_override: Optional[str] = Field(None, max_length=100)
     label_lines: Optional[list[str]] = None
     preview_code: Optional[str] = None
+    preview_fog: Optional[str] = None
     barcode: Optional[str] = None
 
 
@@ -249,19 +250,28 @@ def _timed(conn, p: dict):
     return removed, thawed, consume, l_thawed, l_consume
 
 
-@app.post("/api/thaw/preview")
-def thaw_preview(data: PreviewIn):
-    with get_conn() as conn:
-        p = _get_product(conn, data.product_id)
-        removed, thawed, consume, l_thawed, l_consume = _timed(conn, p)
-        code = str(p["seq_next"])
-    rec = {"thaw_code": code, "product_name": p["name"], "category": p["category"],
+def _template_for(conn, p: dict) -> str:
+    return p.get("custom_label_text") or get_settings(conn).get("label_template") or logic.DEFAULT_LABEL_TEMPLATE
+
+
+def _preview(conn, p: dict) -> dict:
+    removed, thawed, consume, l_thawed, l_consume = _timed(conn, p)
+    rec = {"thaw_code": str(p["seq_next"]), "product_name": p["name"], "category": p["category"],
            "removed_at": removed.isoformat(), "thawed_at": thawed.isoformat(),
            "consume_until": consume.isoformat(), "label_thawed_at": l_thawed.isoformat(),
            "label_consume_until": l_consume.isoformat(), "quantity": 1}
+    return {**rec, "fog": logic.label_fields(rec)["fog"],
+            "label_lines": logic.build_label_lines(rec, _template_for(conn, p)), "product": p}
+
+
+@app.post("/api/thaw/preview")
+def thaw_preview(data: PreviewIn):
     with get_conn() as conn:
-        tpl = p.get("custom_label_text") or get_settings(conn).get("label_template")
-    return {**rec, "label_lines": logic.build_label_lines(rec, tpl), "product": p}
+        return _preview(conn, _get_product(conn, data.product_id))
+
+
+class _Stale(Exception):
+    pass
 
 
 @app.post("/api/thaw", status_code=201)
@@ -283,23 +293,38 @@ def thaw(data: ThawIn):
                    "removed_at": removed.isoformat(), "thawed_at": thawed.isoformat(),
                    "consume_until": consume.isoformat(), "label_thawed_at": l_thawed.isoformat(),
                    "label_consume_until": l_consume.isoformat(), "quantity": data.quantity}
+            tpl = _template_for(conn, p)
+            built = logic.build_label_lines(rec, tpl)
+            edited = 0
+            lines = built
             if data.label_lines and any(l.strip() for l in data.label_lines):
                 lines = [l.strip() for l in data.label_lines if l.strip()][:4]
-                if data.preview_code and data.preview_code != code:
-                    # csak a „#<szám>” alakot cseréljük, hogy a dátum számjegyeihez ne nyúljunk
-                    pat = re.compile(r"#" + re.escape(data.preview_code) + r"(?!\d)")
-                    lines = [pat.sub("#" + code, l) for l in lines]
-            else:
-                lines = logic.build_label_lines(rec, p.get("custom_label_text") or get_settings(conn).get("label_template"))
+                if lines != built:
+                    fields = logic.label_fields(rec)
+                    # a szerkesztett sorok egy elavult előnézetből jöttek: a sorszám vagy a határidő közben változott
+                    if (data.preview_code and data.preview_code != code) or \
+                            (data.preview_fog and data.preview_fog != fields["fog"]):
+                        raise _Stale()
+                    joined = "\n".join(lines)
+                    if "{fog}" in tpl and fields["fog"] not in joined:
+                        raise HTTPException(400, "A fogyaszthatósági idő nem módosítható a matricán.")
+                    if "{gyari}" in tpl and fields["gyari"] and fields["gyari"] not in joined:
+                        raise HTTPException(400, "A gyári lejárat nem módosítható a matricán.")
+                    edited = 1
             cur = conn.execute(
                 "INSERT INTO thaw_logs(thaw_code, product_id, product_name_snapshot, category_snapshot, barcode,"
                 " template_name, factory_expiry, removed_at, thawed_at, consume_until, quantity, label_text,"
-                " label_thawed_at, label_consume_until)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " label_thawed_at, label_consume_until, label_edited)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (code, p["id"], name, p["category"], rec["barcode"], p["template_name"], rec["factory_expiry"],
                  rec["removed_at"], rec["thawed_at"], rec["consume_until"], data.quantity, "\n".join(lines),
-                 rec["label_thawed_at"], rec["label_consume_until"]))
+                 rec["label_thawed_at"], rec["label_consume_until"], edited))
             conn.execute("COMMIT")
+        except _Stale:
+            conn.execute("ROLLBACK")
+            fresh = _preview(conn, _get_product(conn, data.product_id))
+            return JSONResponse(status_code=409, content={
+                "detail": "Közben változott a sorszám vagy az idő, nézd át újra a matricát.", "preview": fresh})
         except Exception:
             conn.execute("ROLLBACK")
             raise

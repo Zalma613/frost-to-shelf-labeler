@@ -147,16 +147,17 @@ def test_full_flow(client, tmp_path):
     prev = client.post("/api/thaw/preview", json={"product_id": pid}).json()
     assert prev["thaw_code"] == "4"
     assert prev["label_lines"][0] == "#4 Csirkés wrap" and prev["label_lines"][2][:4] == "2026"
-    # közben valaki más kiolvaszt -> a megerősítő kártyán szerkesztett „#4” „#5”-re javul,
-    # de a dátumban lévő 4-esek nem változnak
+    # közben valaki más kiolvaszt, így a következő kód 5
     t0 = client.post("/api/thaw", json={"product_id": pid}).json()
+    fog = prev["fog"]
     t1 = client.post("/api/thaw", json={"product_id": pid, "factory_expiry": "2027-01-15", "quantity": 2,
-                                        "label_lines": ["#4 Csirkés wrap", "Fogyasztható / Consume by", "2027.04.14. 14:44"],
-                                        "preview_code": "4"}).json()
+                                        "label_lines": ["#5 Csirkés wrap", "Fogyasztható / Consume by", fog],
+                                        "preview_code": "5", "preview_fog": fog}).json()
     t2 = client.post("/api/thaw", json={"product_id": pid}).json()
     assert t1["documents"]["errors"] == []
     assert [t0["log"]["thaw_code"], t1["log"]["thaw_code"], t2["log"]["thaw_code"]] == ["4", "5", "6"]
-    assert t1["label_lines"] == ["#5 Csirkés wrap", "Fogyasztható / Consume by", "2027.04.14. 14:44"]
+    assert t1["label_lines"] == ["#5 Csirkés wrap", "Fogyasztható / Consume by", fog]
+    assert t1["log"]["label_edited"] == 0
     assert len(client.get("/api/logs/today").json()) == 3
     products = {p["id"]: p for p in client.get("/api/products").json()}
     assert products[pid]["seq_next"] == 7
@@ -263,3 +264,42 @@ def test_product_edit_keeps_sequence(client):
     # várt érték nélkül sem módosítható
     assert client.put(f"/api/products/{pid}", json={**form, "seq_next": 10}).status_code == 409
     assert client.put(f"/api/products/{pid}", json={**form, "seq_next": 10, "seq_next_expected": 4}).json()["seq_next"] == 10
+
+
+def _prod(client, name="Hotdog kifli"):
+    return next(p["id"] for p in client.get("/api/products").json() if p["name"] == name)
+
+
+def test_edited_label_cannot_change_deadline(client):
+    pid = _prod(client)
+    prev = client.post("/api/thaw/preview", json={"product_id": pid}).json()
+    bad = client.post("/api/thaw", json={"product_id": pid, "preview_code": prev["thaw_code"], "preview_fog": prev["fog"],
+                                         "label_lines": ["#1", "Fogyasztható", "2099.01.01. 00:00"]})
+    assert bad.status_code == 400 and "nem módosítható" in bad.json()["detail"]
+    ok = client.post("/api/thaw", json={"product_id": pid, "preview_code": prev["thaw_code"], "preview_fog": prev["fog"],
+                                        "label_lines": ["#1 Saját név", "Lejár", prev["fog"]]})
+    assert ok.status_code == 201 and ok.json()["log"]["label_edited"] == 1
+    # a sikertelen próba nem emelte a sorszámot
+    assert ok.json()["log"]["thaw_code"] == "1"
+
+
+def test_edited_label_gyari_locked(client):
+    pid = _prod(client)
+    client.put("/api/settings", json={"values": {"label_template": "#{kod}\n{fog}\n{gyari}"}})
+    prev = client.post("/api/thaw/preview", json={"product_id": pid}).json()
+    r = client.post("/api/thaw", json={"product_id": pid, "factory_expiry": "2027-01-15", "preview_fog": prev["fog"],
+                                       "label_lines": ["#1", prev["fog"], "2030.01.01."]})
+    assert r.status_code == 400
+
+
+def test_stale_preview_returns_409(client):
+    pid = _prod(client)
+    client.put("/api/settings", json={"values": {"label_template": "Kód {kod}\n{fog}"}})
+    prev = client.post("/api/thaw/preview", json={"product_id": pid}).json()
+    client.post("/api/thaw", json={"product_id": pid})            # közben valaki más kiolvaszt
+    r = client.post("/api/thaw", json={"product_id": pid, "preview_code": prev["thaw_code"], "preview_fog": prev["fog"],
+                                       "label_lines": ["Kód 1 (szerk.)", prev["fog"]]})
+    assert r.status_code == 409 and r.json()["preview"]["thaw_code"] == "2"
+    # szerkesztés nélkül a végleges kód kerül a matricára
+    r = client.post("/api/thaw", json={"product_id": pid})
+    assert r.status_code == 201 and r.json()["label_lines"][0] == f"Kód {r.json()['log']['thaw_code']}"

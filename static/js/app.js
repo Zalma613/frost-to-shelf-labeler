@@ -26,12 +26,12 @@ async function api(path, opts = {}) {
   if (body && !(body instanceof FormData)) { headers["Content-Type"] = "application/json"; body = JSON.stringify(body); }
   const res = await fetch(path, { method: opts.method || "GET", headers, body });
   if (!res.ok) {
-    let msg = `A szerver hibát jelzett (${res.status}).`;
+    let msg = `A szerver hibát jelzett (${res.status}).`, data = null;
     try {
-      const j = await res.json();
+      const j = data = await res.json();
       msg = Array.isArray(j.detail) ? j.detail.map((d) => d.msg.replace(/^Value error, /, "")).join("; ") : (j.detail || msg);
     } catch { /* nem JSON */ }
-    const err = new Error(msg); err.status = res.status; throw err;
+    const err = new Error(msg); err.status = res.status; err.data = data; throw err;
   }
   return res.status === 204 ? null : res.json();
 }
@@ -262,11 +262,22 @@ $("#cNameInput").addEventListener("input", (e) => {
   state.confirm.nameOverride = e.target.value.trim() || null;
   $("#cName").textContent = e.target.value.trim() || state.confirm.product.name;
 });
+/** A határidőt (és gyári lejáratot) tartalmazó sor nem írható át a matricán. */
+function lockDateLines() {
+  const c = state.confirm, fog = c.preview.fog, gy = $("#cExpiry").value ? $("#cExpiry").value.replaceAll("-", ".") + "." : "";
+  let locked = false;
+  $$("#cLinesEdit input").forEach((inp) => {
+    const ro = !!inp.value && ((fog && inp.value.includes(fog)) || (gy && inp.value.includes(gy)));
+    inp.readOnly = ro; locked ||= ro;
+  });
+  $("#cLinesNote").classList.toggle("hidden", !locked);
+}
 $("#cCanvas").addEventListener("click", () => {
   const box = $("#cLinesEdit");
   box.classList.toggle("hidden");
   $$("input", box).forEach((inp, i) => { inp.value = state.confirm.labelLines[i] || ""; });
-  if (!box.classList.contains("hidden")) $("input", box).focus();
+  lockDateLines();
+  if (!box.classList.contains("hidden")) $("input:not([readonly])", box)?.focus();
 });
 $$("#cLinesEdit input").forEach((inp) => inp.addEventListener("input", () => {
   state.confirm.labelLines = $$("#cLinesEdit input").map((i) => i.value);
@@ -275,6 +286,7 @@ $$("#cLinesEdit input").forEach((inp) => inp.addEventListener("input", () => {
 $("#cLinesReset").addEventListener("click", () => {
   state.confirm.labelLines = state.confirm.preview.label_lines; state.confirm.edited = false;
   $$("#cLinesEdit input").forEach((inp, i) => { inp.value = state.confirm.labelLines[i] || ""; });
+  lockDateLines();
   drawConfirm();
 });
 $$("[data-qty]").forEach((b) => b.addEventListener("click", () => {
@@ -322,9 +334,17 @@ $("#cSave").addEventListener("click", async () => {
     res = await api("/api/thaw", { method: "POST", body: {
       product_id: c.product.id, quantity: c.qty, factory_expiry: expiry,
       name_override: c.nameOverride, barcode: c.barcode,
-      label_lines: c.edited ? c.labelLines : null, preview_code: c.preview.thaw_code,
+      label_lines: c.edited ? c.labelLines : null, preview_code: c.preview.thaw_code, preview_fog: c.preview.fog,
     } });
-  } catch (e) { resetSaveBtn(); toast(e.message, "err"); return; }
+  } catch (e) {
+    resetSaveBtn();
+    if (e.status === 409 && e.data?.preview) {
+      await ask({ title: "Változott az adat", text: e.message, buttons: ["Rendben"], kind: "err" });
+      await openConfirm(c.product, { barcode: c.barcode, factoryExpiry: expiry });   // friss előnézet, a szerkesztés elvész
+      return;
+    }
+    toast(e.message, "err"); return;
+  }
 
   // a végleges sorszámmal rajzoljuk újra, és „kifut” a matrica a résből
   state.confirm.labelLines = res.label_lines; drawConfirm();
