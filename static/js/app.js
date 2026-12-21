@@ -264,12 +264,9 @@ function setBtnProgress(btn, p, text) {
 async function loadProducts() {
   state.products = await api("/api/products");
   const quick = state.products.filter((p) => p.is_quick_button);
-  $("#quickGrid").innerHTML = quick.length ? quick.map((p, i) => {
-    return `<button type="button" class="tile" data-pid="${p.id}" style="--i:${i}">
-      <span class="tile-name">${esc(p.name)}</span>
-      <span class="tile-meta">${p.thaw_hours ? `${p.thaw_hours} ó` : "azonnal"} → ${esc(shelfText(p))}</span>
-    </button>`;
-  }).join("") : `<div class="empty">Nincs gyorsgomb. A Termékek fülön kapcsolhatod be.</div>`;
+  $("#quickGrid").innerHTML = quick.length ? quick.map((p, i) =>
+    `<button type="button" class="chip" data-pid="${p.id}" style="--i:${i}" title="${esc(p.name)}: ${p.thaw_hours ? `${p.thaw_hours} ó` : "azonnal"} → ${esc(shelfText(p))}">${esc(p.name)}</button>`
+  ).join("") : `<div class="empty">Nincs gyorsgomb. A Termékek fülön kapcsolhatod be.</div>`;
 }
 $("#quickGrid").addEventListener("click", (e) => {
   const b = e.target.closest("[data-pid]");
@@ -665,11 +662,34 @@ const activeRow = (l) => logRow(l).replace(/<\/div>\s*$/, `
           <button type="button" class="btn btn-quiet btn-sm" data-close="used" data-id="${l.id}">Elfogyott</button>
           <button type="button" class="btn btn-danger btn-sm" data-close="discarded" data-id="${l.id}">Kidobva</button>
         </div></div>`);
+function animateNum(el, to) {
+  const from = Number(el.dataset.v || 0); el.dataset.v = String(to);
+  if (reduceMotion || from === to) { el.textContent = String(to); return; }
+  const t0 = performance.now(), dur = 550;
+  const step = (t) => { const k = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - k, 3); el.textContent = String(Math.round(from + (to - from) * e)); if (k < 1) requestAnimationFrame(step); };
+  requestAnimationFrame(step);
+}
+const homeCard = (l, i) => {
+  const iso = l.label_consume_until || l.consume_until, d = new Date(iso), ds = dueState(iso), o = bp(d);
+  const big = sameDay(d, new Date()) ? hm(d) : `${p2(o.month)}.${p2(o.day)}.`, sub = sameDay(d, new Date()) ? "fogyasztható" : `${hm(d)}-ig`;
+  return `<div class="card${ds ? ` ${ds.cls}` : ""}" data-card="${l.id}" style="--i:${i}">
+    <div><div class="card-name">${esc(l.product_name)}${l.quantity > 1 ? `<span class="badge">${l.quantity} db</span>` : ""}</div>
+      <span class="card-sub">#${esc(l.thaw_code)} · kivéve ${hm(new Date(l.removed_at))}${ds ? ` · ${ds.text}` : ""}</span></div>
+    <div class="card-time"><b>${big}</b><small>${sub}</small></div>
+    <div class="card-actions"><div>
+      <button type="button" class="btn btn-quiet" data-close="used" data-id="${l.id}">Elfogyott</button>
+      <button type="button" class="btn btn-danger" data-close="discarded" data-id="${l.id}">Kidobva</button>
+      <button type="button" class="icon-btn" data-reprint="${l.id}" aria-label="Újranyomtatás: ${esc(l.product_name)} #${esc(l.thaw_code)}"><svg class="ico"><use href="#i-print"/></svg></button>
+    </div></div>
+  </div>`;
+};
 async function loadToday() {
   try {
     state.todayLogs = await api("/api/logs/active");
-    $("#todayHead").classList.toggle("hidden", !state.todayLogs.length);
-    $("#todayList").innerHTML = state.todayLogs.map(activeRow).join("");
+    const n = state.todayLogs.length, due = state.todayLogs.filter((l) => dueState(l.label_consume_until || l.consume_until)).length;
+    animateNum($("#todayCount"), n);
+    $("#todaySub").textContent = due ? `${due} lejár hamarosan` : "";
+    $("#todayList").innerHTML = n ? state.todayLogs.map(homeCard).join("") : `<div class="cards-empty">Nincs kiolvasztott tétel.</div>`;
   } catch { /* a főképernyő enélkül is használható */ }
 }
 async function loadLog() {
@@ -724,15 +744,22 @@ $("#docFiles").addEventListener("click", (e) => {
 });
 $("#todayList").addEventListener("click", async (e) => {
   const b = e.target.closest("[data-close]");
-  if (!b) return;
+  if (!b) {
+    const card = e.target.closest(".card");
+    if (card && !e.target.closest("button")) card.classList.toggle("open");
+    return;
+  }
   const l = state.todayLogs.find((x) => x.id === Number(b.dataset.id));
   const used = b.dataset.close === "used";
   const ok = await ask({
     title: used ? "Elfogyott?" : "Kidobva?", text: `${l.product_name} #${l.thaw_code} lekerül a pultról.`,
     buttons: used ? ["Elfogyott", "Mégse"] : ["Mégse", "Kidobva"], kind: used ? "ok" : "err", danger: used ? null : 1, cancel: used ? 1 : 0 });
   if ((used && ok !== 0) || (!used && ok !== 1)) return;
-  try { await api(`/api/logs/${l.id}/close`, { method: "POST", body: { status: b.dataset.close } }); toast(used ? "Elfogyott" : "Kidobva"); }
-  catch (err) { toast(err.message, "err"); }
+  try {
+    await api(`/api/logs/${l.id}/close`, { method: "POST", body: { status: b.dataset.close } }); toast(used ? "Elfogyott" : "Kidobva");
+    const card = b.closest(".card");
+    if (card && !reduceMotion) { card.classList.add("leaving"); await new Promise((r) => setTimeout(r, 280)); }
+  } catch (err) { toast(err.message, "err"); }
   loadToday();
 });
 [$("#logList"), $("#todayList")].forEach((list) => list.addEventListener("click", async (e) => {

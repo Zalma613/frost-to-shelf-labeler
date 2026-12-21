@@ -29,7 +29,7 @@
 </svg>
 
 <header class="topbar">
-  <button type="button" class="brand js-home" aria-label="Főmenü"><img src="/static/img/brand/logo-mark-negative.svg" alt="" class="brand-mark"><span>Frost to Shelf</span></button>
+  <button type="button" class="brand js-home" aria-label="Főmenü"><span>Frost to Shelf</span></button>
   <button id="printerBtn" type="button" class="printer-pill" data-state="off">
     <span class="dot"></span><span class="label">Nyomtató</span>
   </button>
@@ -49,21 +49,25 @@
 <main>
   <!-- ======================= FŐKÉPERNYŐ ======================= -->
   <section id="view-home" class="view" role="tabpanel" aria-labelledby="tab-home">
-    <button id="scanBtn" type="button" class="scan-hero">
-      <svg class="ico"><use href="#i-scan"/></svg>
-      <span class="scan-title">Vonalkód beolvasása</span>
-    </button>
-    <form id="manualForm" class="manual" autocomplete="off">
-      <input id="manualCode" class="input" inputmode="numeric" placeholder="Vonalkód kézzel" aria-label="Vonalkód kézzel">
-      <button type="submit" class="btn btn-quiet">Keresés</button>
-    </form>
+    <div class="hero"><span id="todayCount" class="hero-num">0</span>
+      <span class="hero-cap"><span id="todayCap">tétel a pulton</span><span id="todaySub" class="hero-sub"></span></span></div>
+    <div id="todayList" class="rows"></div>
 
     <div class="section-head"><h2>Mit veszel ki?</h2></div>
-    <div id="quickGrid" class="tiles"></div>
-    <button id="customBtn" type="button" class="btn btn-quiet wide"><svg class="ico"><use href="#i-pen"/></svg>Egyedi matrica</button>
+    <div id="quickGrid" class="chips"></div>
 
-    <div class="section-head" id="todayHead"><h2>Pulton</h2></div>
-    <div id="todayList" class="rows"></div>
+    <div class="home-tools">
+      <button id="customBtn" type="button" class="link-btn"><svg class="ico"><use href="#i-pen"/></svg>Egyedi matrica</button>
+      <form id="manualForm" class="manual" autocomplete="off">
+        <input id="manualCode" class="input" inputmode="numeric" placeholder="Vonalkód kézzel" aria-label="Vonalkód kézzel">
+        <button type="submit" class="btn btn-quiet">Keresés</button>
+      </form>
+    </div>
+
+    <button id="scanBtn" type="button" class="scan-hero">
+      <svg class="ico"><use href="#i-scan"/></svg>
+      <span class="scan-title">Beolvasás</span>
+    </button>
   </section>
 
   <!-- ======================= MEGERŐSÍTÉS ======================= -->
