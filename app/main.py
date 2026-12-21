@@ -158,7 +158,7 @@ class SettingsIn(BaseModel):
 PUBLIC_SETTING_KEYS = {
     "label_width_mm", "label_height_mm", "print_mode", "serial_port", "ble_name", "print_density",
     "label_rotate_180", "label_pad_to_head", "allow_learning_without_pin",
-    "seq_reset", "time_rounding", "label_template",
+    "seq_reset", "time_rounding", "label_template", "label_watermark", "label_brand_mark",
 }
 
 
@@ -459,7 +459,7 @@ def write_settings(data: SettingsIn):
         raise HTTPException(400, "A matricasablon legfeljebb 300 karakter lehet.")
     if "print_mode" in vals and vals["print_mode"] not in ("bluetooth", "usb", "ble_server", "none"):
         raise HTTPException(400, "Érvénytelen nyomtatási mód.")
-    for k in ("label_rotate_180", "label_pad_to_head", "allow_learning_without_pin"):
+    for k in ("label_rotate_180", "label_pad_to_head", "allow_learning_without_pin", "label_watermark", "label_brand_mark"):
         if k in vals and vals[k] not in ("0", "1"):
             raise HTTPException(400, f"Érvénytelen érték: {k}.")
     with get_conn() as conn:

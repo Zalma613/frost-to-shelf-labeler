@@ -303,3 +303,15 @@ def test_stale_preview_returns_409(client):
     # szerkesztés nélkül a végleges kód kerül a matricára
     r = client.post("/api/thaw", json={"product_id": pid})
     assert r.status_code == 201 and r.json()["label_lines"][0] == f"Kód {r.json()['log']['thaw_code']}"
+
+
+def test_default_template_has_product_name():
+    rec = {"thaw_code": "4", "consume_until": "2026-12-31T15:20:00+01:00", "product_name": "Virsli / Hotdog"}
+    assert logic.build_label_lines(rec, None)[0] == "#4 Virsli / Hotdog"
+
+
+def test_label_toggles_settings(client):
+    s = client.get("/api/settings").json()
+    assert s["label_watermark"] == "0" and s["label_brand_mark"] == "1"
+    assert client.put("/api/settings", json={"values": {"label_watermark": "2"}}).status_code == 400
+    assert client.put("/api/settings", json={"values": {"label_watermark": "1"}}).json()["label_watermark"] == "1"

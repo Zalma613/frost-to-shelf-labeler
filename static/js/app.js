@@ -634,7 +634,7 @@ $("#productForm").addEventListener("submit", async (e) => {
 });
 
 // --- Beállítások ---
-const SAMPLE = ["#4", "Fogyasztható / Consume by", "2026.12.31. 15:00"];
+const SAMPLE = ["#4 Hotdog kifli", "Fogyasztható / Consume by", "2026.12.31. 15:00"];
 function settingsFromForm() {
   const out = {};
   for (const el of $("#settingsForm").elements) {
