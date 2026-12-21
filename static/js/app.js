@@ -319,6 +319,7 @@ async function openConfirm(product, { barcode = null, factoryExpiry = null, unce
   resetSaveBtn();
   show("confirm");
   drawConfirm();
+  $("#cCanvas").scrollIntoView({ block: "nearest" });
 }
 function drawConfirm() { renderLabel($("#cCanvas"), state.confirm.labelLines, state.settings); }
 function resetSaveBtn() { const b = $("#cSave"); b.disabled = false; $("use", b).setAttribute("href", "#i-print"); setBtnProgress(b, 0, "Mentés és nyomtatás"); }

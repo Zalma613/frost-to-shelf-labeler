@@ -67,7 +67,7 @@
   <!-- ======================= MEGERŐSÍTÉS ======================= -->
   <section id="view-confirm" class="view hidden" role="tabpanel" aria-labelledby="tab-home">
     <button type="button" class="back js-back"><svg class="ico"><use href="#i-back"/></svg>Vissza</button>
-    <div class="panel">
+    <div class="panel c-head">
       <div class="title-row">
         <div>
           <h2 id="cName" class="product-title">–</h2>
@@ -76,18 +76,6 @@
         <button id="cRename" type="button" class="icon-btn" aria-label="Név átírása ehhez a kiolvasztáshoz"><svg class="ico"><use href="#i-pen"/></svg></button>
       </div>
       <input id="cNameInput" class="input hidden" maxlength="100" aria-label="Termék neve ehhez a kiolvasztáshoz">
-
-      <ol class="timeline" aria-label="Időpontok">
-        <li><span class="t-label">Kivétel</span><span id="cRemoved" class="t-time">–</span></li>
-        <li><span class="t-label">Kiolvad</span><span id="cThawed" class="t-time">–</span></li>
-        <li class="due"><span class="t-label">Fogyasztható</span><span id="cConsume" class="t-time">–</span></li>
-      </ol>
-
-      <label class="field">
-        <span>Gyári lejárat <em id="cExpReq" class="req hidden">kötelező</em></span>
-        <input id="cExpiry" type="date" class="input">
-        <small id="cExpWarn" class="muted hidden">A gyári lejáratot nem sikerült biztosan kiolvasni – ellenőrizd.</small>
-      </label>
     </div>
 
     <div class="printer-stage">
@@ -104,6 +92,20 @@
         <small id="cLinesNote" class="muted hidden">A határidő nem írható át.</small>
         <button id="cLinesReset" type="button" class="btn btn-quiet btn-sm">Eredeti szöveg</button>
       </div>
+    </div>
+
+    <div class="panel c-info">
+      <ol class="timeline" aria-label="Időpontok">
+        <li><span class="t-label">Kivétel</span><span id="cRemoved" class="t-time">–</span></li>
+        <li><span class="t-label">Kiolvad</span><span id="cThawed" class="t-time">–</span></li>
+        <li class="due"><span class="t-label">Fogyasztható</span><span id="cConsume" class="t-time">–</span></li>
+      </ol>
+
+      <label class="field">
+        <span>Gyári lejárat <em id="cExpReq" class="req hidden">kötelező</em></span>
+        <input id="cExpiry" type="date" class="input">
+        <small id="cExpWarn" class="muted hidden">A gyári lejáratot nem sikerült biztosan kiolvasni – ellenőrizd.</small>
+      </label>
     </div>
 
     <div class="action-bar">
