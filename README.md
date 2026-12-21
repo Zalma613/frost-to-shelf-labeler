@@ -8,11 +8,13 @@ Böngészőből használható alkalmazás a kiolvasztások rögzítésére: vona
 - **Vonalkódok:** EAN-8/13, UPC, ITF, Code 128 és GS1-128. GS1 kódból a gyári lejárat automatikusan kiolvasható (AI 17/15). Kamerával vagy USB/Bluetooth vonalkód-olvasóval is működik.
 - **Ismeretlen vonalkód:** azonnal megjelenik az „Új vonalkód!” űrlap. Mentés után a kiolvasztás folytatódik.
 - **Termékenként saját szabály:** kiolvadási óra, fogyaszthatóság napban és/vagy órában, számítási alap (kiolvadástól vagy kivételtől), gyorsgomb, kötelező gyári lejárat, egyedi matricaszöveg és külön sablon.
-- **Sorszám:** egyszerű futó szám (1, 2, 3 …). A következő szám és az újrakezdés (soha / naponta / havonta) az Admin → Beállítások alatt állítható.
-- **Matrica:** alapból a sorszám és a fogyaszthatóság dátuma és ideje, pl. `#4` / `Fog: 2026.12.31. 15:20`.
+- **Sorszám termékenként:** minden terméknek saját futó száma van (a hotdog gyorsabban fogy, mint a wrap). A következő szám a terméknél állítható, az újrakezdés módja (soha / naponta / havonta) a Beállítások alatt.
+- **Egész órás idők:** a matricán és a Word/Excel naplóban egész órák szerepelnek. Alapból a fogyaszthatóság **lefelé** kerekedik, így a matricán soha nem áll későbbi határidő a valódinál. Átállítható „legközelebbi órára” vagy percre pontosra.
+- **Matrica:** bal oldalon a sorszám, jobb oldalon halványan a logó, alatta a fogyaszthatóság, pl. `#4` / `Fog: 2026.12.31. 15:00`. A logó oldala, mérete és halványsága állítható. Alapból a róka-logó, ami a Beállításokban cserélhető.
 - **Napló:** havi `output/haccp_ÉÉÉÉ_HH.docx` és `.xlsx` fájlok, amelyek a sablonból jönnek létre. Lásd: [templates/README.md](templates/README.md).
 - **Matrica szerkesztése:** a 2 soros szöveg nyomtatás előtt átírható. Van egyedi matrica mód is, naplózás nélkül.
-- **Logó vízjel:** a feltöltött logót halvány pontmintával a matrica hátterébe nyomtatja. A B1 nem tud szürkét nyomtatni, ezért a „halványság” állítható pontsűrűséggel készül.
+- **Halvány logó:** a B1 nem tud szürkét nyomtatni, ezért a halvány hatást állítható sűrűségű pontminta adja.
+- **Márka:** a `static/img/brand/` mappában vannak a frost-to-shelf-labeler logók (mark, badge, lockup, wordmark).
 - **Admin:** termékek kezelése, beállítások és sablon feltöltése, opcionális PIN-kóddal.
 - **Óraátállítás:** a „+8 óra” mindig 8 valódi órát jelent.
 

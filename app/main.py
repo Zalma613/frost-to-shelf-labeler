@@ -23,7 +23,8 @@ async def lifespan(_app):
 
 app = FastAPI(title="Fresh Corner kiolvasztás", version="1.0.0", lifespan=lifespan)
 STATIC_DIR = BASE_DIR / "static"
-LOGO_PATH = DATA_DIR / "logo.png"
+LOGO_PATH = DATA_DIR / "logo.png"              # feltöltött saját logó
+DEFAULT_LOGO = STATIC_DIR / "img" / "fox.png"  # beépített róka-logó
 SAFE_NAME = re.compile(r"^[A-Za-z0-9_\-]{1,60}$")
 
 
@@ -38,16 +39,41 @@ def require_admin(x_admin_pin: Optional[str] = Header(default=None)) -> None:
         raise HTTPException(401, "Hibás vagy hiányzó Admin PIN.")
 
 
+def _seq_from_row(p: dict, mode: str, when: datetime) -> int:
+    return logic.next_seq(int(p.get("seq_last") or 0), p.get("seq_period") or "", mode, when)
+
+
+def _next_seq(conn, pid: int, when: datetime) -> int:
+    """A termék következő kiolvasztási sorszáma (minden terméknek saját számlálója van)."""
+    r = conn.execute("SELECT seq_last, seq_period FROM products WHERE id = ?", (pid,)).fetchone()
+    mode = get_settings(conn).get("seq_reset") or "never"
+    return _seq_from_row(dict(r), mode, when)
+
+
+def _store_seq(conn, pid: int, seq: int, when: datetime) -> None:
+    mode = get_settings(conn).get("seq_reset") or "never"
+    conn.execute("UPDATE products SET seq_last = ?, seq_period = ? WHERE id = ?",
+                 (seq, logic.seq_period(mode, when), pid))
+
+
+def _decorate(conn, products: list[dict]) -> list[dict]:
+    mode = get_settings(conn).get("seq_reset") or "never"
+    when = logic.now()
+    for p in products:
+        p["seq_next"] = _seq_from_row(p, mode, when)
+    return products
+
+
 def _get_product(conn: sqlite3.Connection, pid: int) -> dict:
     r = conn.execute("SELECT * FROM products WHERE id = ?", (pid,)).fetchone()
     if not r:
         raise HTTPException(404, "A termék nem található.")
-    return row_to_product(r)
+    return _decorate(conn, [row_to_product(r)])[0]
 
 
 def _all_products(conn: sqlite3.Connection) -> list[dict]:
     rows = conn.execute("SELECT * FROM products ORDER BY sort_order, name COLLATE NOCASE").fetchall()
-    return [row_to_product(r) for r in rows]
+    return _decorate(conn, [row_to_product(r) for r in rows])
 
 
 # ---------------------------------------------------------------------------
@@ -67,6 +93,7 @@ class ProductIn(BaseModel):
     custom_label_text: Optional[str] = Field(None, max_length=300)
     template_name: Optional[str] = None
     sort_order: int = 0
+    seq_next: Optional[int] = Field(None, ge=1, le=999999)  # a termék következő sorszáma
 
     @field_validator("barcode", "custom_label_text", "template_name", mode="before")
     @classmethod
@@ -131,6 +158,7 @@ PUBLIC_SETTING_KEYS = {
     "label_width_mm", "label_height_mm", "print_mode", "serial_port", "ble_name", "print_density",
     "label_rotate_180", "label_pad_to_head", "allow_learning_without_pin",
     "watermark_enabled", "watermark_strength", "watermark_size", "seq_reset",
+    "time_rounding", "logo_side",
 }
 
 
@@ -147,6 +175,7 @@ def list_products(quick: bool = False):
 
 def _save_product(conn, data: ProductIn, pid: Optional[int] = None) -> dict:
     vals = data.model_dump()
+    seq_next = vals.pop("seq_next", None)
     cols = list(vals.keys())
     try:
         if pid is None:
@@ -160,6 +189,8 @@ def _save_product(conn, data: ProductIn, pid: Optional[int] = None) -> dict:
                          [vals[c] for c in cols] + [pid])
     except sqlite3.IntegrityError:
         raise HTTPException(409, "Ez a vonalkód már egy másik termékhez tartozik.")
+    if seq_next and seq_next != _next_seq(conn, pid, logic.now()):
+        _store_seq(conn, pid, seq_next - 1, logic.now())
     return _get_product(conn, pid)
 
 
@@ -205,29 +236,20 @@ def parse_barcode(data: BarcodeIn):
     }
 
 
-def _next_seq(conn, when: datetime) -> int:
-    s = get_settings(conn)
-    try:
-        last = int(s.get("seq_last") or 0)
-    except ValueError:
-        last = 0
-    return logic.next_seq(last, s.get("seq_period") or "", s.get("seq_reset") or "never", when)
-
-
-def _store_seq(conn, seq: int, when: datetime) -> None:
-    mode = get_settings(conn).get("seq_reset") or "never"
-    for k, v in (("seq_last", str(seq)), ("seq_period", logic.seq_period(mode, when))):
-        conn.execute("INSERT INTO settings(key, value) VALUES(?, ?) "
-                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (k, v))
+def _timed(conn, p: dict):
+    """Kivétel most + kiszámolt idők, a beállított kerekítéssel."""
+    removed = logic.now()
+    thawed, consume = logic.compute_times(p, removed)
+    mode = get_settings(conn).get("time_rounding") or "safe"
+    return logic.round_times(removed, thawed, consume, mode)
 
 
 @app.post("/api/thaw/preview")
 def thaw_preview(data: PreviewIn):
     with get_conn() as conn:
         p = _get_product(conn, data.product_id)
-        removed = logic.now()
-        thawed, consume = logic.compute_times(p, removed)
-        code = str(_next_seq(conn, removed))
+        removed, thawed, consume = _timed(conn, p)
+        code = str(p["seq_next"])
     rec = {"thaw_code": code, "product_name": p["name"], "category": p["category"],
            "removed_at": removed.isoformat(), "thawed_at": thawed.isoformat(),
            "consume_until": consume.isoformat(), "quantity": 1}
@@ -240,13 +262,12 @@ def thaw(data: ThawIn):
         p = _get_product(conn, data.product_id)
         if p["require_factory_expiry"] and not data.factory_expiry:
             raise HTTPException(400, "Ennél a terméknél kötelező megadni a gyári lejáratot.")
-        removed = logic.now()
-        thawed, consume = logic.compute_times(p, removed)
+        removed, thawed, consume = _timed(conn, p)
         name = (data.name_override or "").strip() or p["name"]
         conn.execute("BEGIN IMMEDIATE")
         try:
-            seq = _next_seq(conn, removed)
-            _store_seq(conn, seq, removed)
+            seq = _next_seq(conn, p["id"], logic.now())
+            _store_seq(conn, p["id"], seq, logic.now())
             code = str(seq)
             rec = {"thaw_code": code, "product_name": name, "category": p["category"],
                    "barcode": data.barcode or p["barcode"], "template_name": p["template_name"],
@@ -376,11 +397,10 @@ async def upload_template(file: UploadFile = File(...)):
 def read_settings():
     with get_conn() as conn:
         s = get_settings(conn)
-        seq_next = _next_seq(conn, logic.now())
     out = {k: v for k, v in s.items() if k in PUBLIC_SETTING_KEYS}
-    out["seq_next"] = str(seq_next)
     out["admin_pin_set"] = "1" if s.get("admin_pin") else "0"
-    out["has_logo"] = "1" if LOGO_PATH.exists() else "0"
+    out["has_logo"] = "1" if (LOGO_PATH.exists() or DEFAULT_LOGO.exists()) else "0"
+    out["logo_custom"] = "1" if LOGO_PATH.exists() else "0"
     return out
 
 
@@ -390,21 +410,13 @@ def write_settings(data: SettingsIn):
     vals = dict(data.values)
     if "seq_reset" in vals and vals["seq_reset"] not in logic.SEQ_RESET_MODES:
         raise HTTPException(400, "Érvénytelen sorszám-újrakezdési mód.")
-    seq_next = vals.pop("seq_next", None)
+    if "time_rounding" in vals and vals["time_rounding"] not in logic.ROUNDING_MODES:
+        raise HTTPException(400, "Érvénytelen kerekítési mód.")
     with get_conn() as conn:
         for k, v in vals.items():
             if k in allowed:
                 conn.execute("INSERT INTO settings(key, value) VALUES(?, ?) "
                              "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (k, str(v).strip()))
-        if seq_next not in (None, ""):
-            try:
-                n = int(seq_next)
-            except ValueError:
-                raise HTTPException(400, "A következő sorszám egész szám legyen.")
-            if not 1 <= n <= 999999:
-                raise HTTPException(400, "A következő sorszám 1 és 999999 között legyen.")
-            if n != _next_seq(conn, logic.now()):
-                _store_seq(conn, n - 1, logic.now())
     return read_settings()
 
 
@@ -415,9 +427,10 @@ def admin_check():
 
 @app.get("/api/logo")
 def get_logo():
-    if not LOGO_PATH.exists():
-        raise HTTPException(404, "Nincs feltöltött logó.")
-    return FileResponse(LOGO_PATH, media_type="image/png", headers={"Cache-Control": "no-cache"})
+    path = LOGO_PATH if LOGO_PATH.exists() else DEFAULT_LOGO
+    if not path.exists():
+        raise HTTPException(404, "Nincs logó.")
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "no-cache"})
 
 
 @app.post("/api/logo", dependencies=[Depends(require_admin)])

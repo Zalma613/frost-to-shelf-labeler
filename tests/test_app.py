@@ -1,4 +1,4 @@
-﻿from datetime import date, datetime
+from datetime import date, datetime
 
 import pytest
 from docx import Document
@@ -33,6 +33,20 @@ def test_dst_uses_real_hours():
     removed = datetime(2027, 3, 28, 1, 0, tzinfo=TZ)
     t, _ = logic.compute_times({"thaw_hours": 8, "shelf_life_base": "thawed"}, removed)
     assert (t.hour, t.minute) == (10, 0)
+
+
+def test_round_times():
+    r = datetime(2026, 12, 21, 9, 40, tzinfo=TZ)        # kivétel 9:40
+    t = datetime(2026, 12, 21, 17, 40, tzinfo=TZ)
+    c = datetime(2026, 12, 31, 17, 40, tzinfo=TZ)
+    rr, tt, cc = logic.round_times(r, t, c, "safe")
+    assert (rr.hour, tt.hour, cc.hour) == (10, 18, 17)   # fogyasztható LEFELÉ: sosem később a valódinál
+    rr, tt, cc = logic.round_times(r, t, c, "nearest")
+    assert (rr.hour, tt.hour, cc.hour) == (10, 18, 18)
+    assert logic.round_times(r, t, c, "minute") == (r, t, c)
+    exact = datetime(2026, 12, 21, 18, 0, tzinfo=TZ)
+    assert logic.round_hour(exact, "ceil") == exact
+    assert logic.round_hour(datetime(2026, 12, 31, 23, 45, tzinfo=TZ), "nearest") == datetime(2027, 1, 1, 0, 0, tzinfo=TZ)
 
 
 def test_next_seq():
@@ -120,8 +134,9 @@ def test_full_flow(client, tmp_path):
     assert parsed["product"]["id"] == pid and parsed["factory_expiry"] == "2027-01-15"
     assert client.post("/api/parse-barcode", json={"code": "111"}).json()["product"] is None
 
-    # a sorszámot a kolléga a jelenlegi papíros számozás folytatásaként 4-re állítja
-    assert client.put("/api/settings", json={"values": {"seq_next": "4"}}).json()["seq_next"] == "4"
+    # a sorszámot a vezető a jelenlegi papíros számozás folytatásaként 4-re állítja (csak ennél a terméknél)
+    body = {**r.json(), "seq_next": 4}
+    assert client.put(f"/api/products/{pid}", json=body).json()["seq_next"] == 4
 
     prev = client.post("/api/thaw/preview", json={"product_id": pid}).json()
     assert prev["thaw_code"] == "4"
@@ -137,7 +152,15 @@ def test_full_flow(client, tmp_path):
     assert [t0["log"]["thaw_code"], t1["log"]["thaw_code"], t2["log"]["thaw_code"]] == ["4", "5", "6"]
     assert t1["label_lines"] == ["#5", "Fog: 2027.04.14. 14:44"]
     assert len(client.get("/api/logs/today").json()) == 3
-    assert client.get("/api/settings").json()["seq_next"] == "7"
+    products = {p["id"]: p for p in client.get("/api/products").json()}
+    assert products[pid]["seq_next"] == 7
+    # a többi termék sorszáma független
+    other = next(p for p in products.values() if p["id"] != pid)
+    assert other["seq_next"] == 1
+    assert client.post("/api/thaw", json={"product_id": other["id"]}).json()["log"]["thaw_code"] == "1"
+    # egész órás idők (alapértelmezett „safe” kerekítés)
+    for key in ("removed_at", "thawed_at", "consume_until"):
+        assert datetime.fromisoformat(t1["log"][key]).minute == 0
 
     now = logic.now()
     xlsx = tmp_path / "output" / f"haccp_{now.year}_{now.month:02d}.xlsx"
@@ -146,12 +169,12 @@ def test_full_flow(client, tmp_path):
     assert ws["A3"].value == 5 and ws["B3"].value == "Csirkés wrap"
     assert ws["A4"].value == 6
     table = Document(docx).tables[0]
-    assert len(table.rows) == 4 and table.rows[3].cells[0].text == "6"
+    assert len(table.rows) == 5 and table.rows[3].cells[0].text == "6"
     assert table.rows[2].cells[2].text == "2027.01.15."
 
     assert client.get("/api/export-xlsx").status_code == 200
     r = client.post("/api/documents/rebuild", json={"month": f"{now.year}-{now.month:02d}"}).json()
-    assert r["errors"] == [] and len(Document(docx).tables[0].rows) == 4
+    assert r["errors"] == [] and len(Document(docx).tables[0].rows) == 5
 
 
 def test_admin_pin(client):

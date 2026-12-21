@@ -41,6 +41,33 @@ def compute_times(product: dict, removed_at: datetime) -> tuple[datetime, dateti
     return thawed_at, consume_until
 
 
+ROUNDING_MODES = ("safe", "nearest", "minute")
+
+
+def round_hour(dt: datetime, how: str) -> datetime:
+    """Egész órára kerekít: 'nearest' (legközelebbi), 'floor' (lefelé), 'ceil' (felfelé)."""
+    base = dt.replace(minute=0, second=0, microsecond=0)
+    if how == "floor" or (how == "nearest" and dt.minute < 30):
+        return base
+    if how == "ceil" and dt == base:
+        return base
+    return add_real_time(base, timedelta(hours=1))
+
+
+def round_times(removed: datetime, thawed: datetime, consume: datetime, mode: str):
+    """Kerekítés a beállítás szerint.
+    - minute: nincs kerekítés
+    - nearest: mindhárom a legközelebbi egész órára
+    - safe (alapértelmezett): kivétel a legközelebbi órára, a kiolvadás felfelé
+      (előbb ne kerüljön pultra), a fogyaszthatóság LEFELÉ – így a matricán soha
+      nem szerepel későbbi időpont, mint a valódi határidő."""
+    if mode == "minute":
+        return removed, thawed, consume
+    if mode == "nearest":
+        return round_hour(removed, "nearest"), round_hour(thawed, "nearest"), round_hour(consume, "nearest")
+    return round_hour(removed, "nearest"), round_hour(thawed, "ceil"), round_hour(consume, "floor")
+
+
 SEQ_RESET_MODES = ("never", "daily", "monthly")
 
 

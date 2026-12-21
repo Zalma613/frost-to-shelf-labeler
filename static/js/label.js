@@ -1,10 +1,17 @@
 // Matrica kirajzolása <canvas>-ra: 203 DPI = 8 pont/mm, 1 bites fekete-fehér.
-// Opcionális halvány logó-vízjel ritkított pontmintával (Bayer dithering),
-// mert a hőnyomtató szürkét nem tud, csak fekete/fehér pontot.
+//
+// Elrendezés logóval:          Logó nélkül:
+//   +-----------+-------+        +-------------------+
+//   |    #4     | (róka)|        |        #4         |
+//   +-----------+-------+        |  Fog: …  15:00    |
+//   |  Fog: 2026.12.31. 15:00 |  +-------------------+
+//   +-------------------+
+// A logó halvány pontmintával (Bayer dithering) készül, mert a hőnyomtató
+// szürkét nem tud – a „halványság” a pontok sűrűsége.
 
 export const DPMM = 8;
 export const HEAD_PX = 384;
-const FONT = '"Arial", "Roboto", "Helvetica Neue", sans-serif';
+const FONT = '"Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
 
 const BAYER8 = [
   [0, 32, 8, 40, 2, 34, 10, 42], [48, 16, 56, 24, 50, 18, 58, 26],
@@ -14,12 +21,11 @@ const BAYER8 = [
 ];
 
 let logoImg = null;
-let logoVersion = 0;
 
 export async function loadLogo(hasLogo) {
   if (hasLogo !== "1") { logoImg = null; return; }
   const img = new Image();
-  img.src = `/api/logo?v=${++logoVersion}-${Date.now()}`;
+  img.src = `/api/logo?t=${Date.now()}`;
   try { await img.decode(); logoImg = img; } catch { logoImg = null; }
 }
 
@@ -31,44 +37,39 @@ export function labelSizePx(s) {
   return { w, h };
 }
 
-function fitFont(ctx, text, maxW, maxH, bold) {
+function fitFont(ctx, text, maxW, maxH, weight) {
   let lo = 6, hi = Math.max(6, Math.floor(maxH));
   while (lo < hi) {
     const mid = Math.ceil((lo + hi) / 2);
-    ctx.font = `${bold ? 800 : 700} ${mid}px ${FONT}`;
+    ctx.font = `${weight} ${mid}px ${FONT}`;
     if (ctx.measureText(text).width <= maxW) lo = mid; else hi = mid - 1;
   }
   return lo;
 }
 
-function drawWatermark(ctx, w, h, s) {
-  if (!logoImg || s.watermark_enabled !== "1") return;
-  const strength = Math.max(0, Math.min(60, Number(s.watermark_strength || 15))) / 100;
-  const sizePct = Math.max(20, Math.min(100, Number(s.watermark_size || 90))) / 100;
-  const maxH = h * sizePct, maxW = w * 0.95;
-  const scale = Math.min(maxW / logoImg.width, maxH / logoImg.height);
+/** Logó pontmintával a megadott dobozba (középre, arányosan). */
+function drawDitheredLogo(ctx, box, strength) {
+  const scale = Math.min(box.w / logoImg.width, box.h / logoImg.height);
   const lw = Math.max(1, Math.round(logoImg.width * scale));
   const lh = Math.max(1, Math.round(logoImg.height * scale));
-  const ox = Math.round((w - lw) / 2), oy = Math.round((h - lh) / 2);
+  const ox = Math.round(box.x + (box.w - lw) / 2), oy = Math.round(box.y + (box.h - lh) / 2);
 
   const tmp = document.createElement("canvas");
   tmp.width = lw; tmp.height = lh;
-  const tctx = tmp.getContext("2d");
+  const tctx = tmp.getContext("2d", { willReadFrequently: true });
   tctx.fillStyle = "#fff"; tctx.fillRect(0, 0, lw, lh);
   tctx.drawImage(logoImg, 0, 0, lw, lh);
   const src = tctx.getImageData(0, 0, lw, lh).data;
 
-  const out = ctx.getImageData(0, 0, w, h);
-  const d = out.data;
+  const out = ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height);
+  const d = out.data, W = ctx.canvas.width;
   for (let y = 0; y < lh; y++) {
     for (let x = 0; x < lw; x++) {
       const i = (y * lw + x) * 4;
-      const lum = 0.299 * src[i] + 0.587 * src[i + 1] + 0.114 * src[i + 2];
-      const darkness = 1 - lum / 255;              // 0 = fehér, 1 = fekete
-      const level = darkness * strength;           // pontsűrűség
+      const darkness = 1 - (0.299 * src[i] + 0.587 * src[i + 1] + 0.114 * src[i + 2]) / 255;
       const px = ox + x, py = oy + y;
-      if (level > (BAYER8[py % 8][px % 8] + 0.5) / 64) {
-        const j = (py * w + px) * 4;
+      if (darkness * strength > (BAYER8[py % 8][px % 8] + 0.5) / 64) {
+        const j = (py * W + px) * 4;
         d[j] = d[j + 1] = d[j + 2] = 0;
       }
     }
@@ -76,49 +77,57 @@ function drawWatermark(ctx, w, h, s) {
   ctx.putImageData(out, 0, 0);
 }
 
-/** Kirajzolja a matricát. lines: 1–4 sor; az első sor kiemelt (azonosító). */
+function drawLine(ctx, text, box, weight) {
+  const size = fitFont(ctx, text, box.w, box.h, weight);
+  ctx.font = `${weight} ${size}px ${FONT}`;
+  ctx.fillStyle = "#000";
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillText(text, box.x + box.w / 2, box.y + box.h / 2);
+}
+
+/** Kirajzolja a matricát. lines: 1–4 sor; az első sor a sorszám. */
 export function renderLabel(canvas, lines, s) {
   const { w, h } = labelSizePx(s);
   canvas.width = w; canvas.height = h;
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, w, h);
 
-  drawWatermark(ctx, w, h, s);
-
   const txt = (lines || []).map((l) => String(l ?? "").trim()).filter(Boolean).slice(0, 4);
-  if (txt.length) {
-    const margin = Math.round(Math.min(w, h) * 0.06) + 2;
-    const availW = w - 2 * margin, availH = h - 2 * margin;
-    const weights = txt.map((_, i) => (i === 0 && txt.length > 1 ? 1.25 : 1));
-    const sumW = weights.reduce((a, b) => a + b, 0);
-    const sizes = txt.map((t, i) => fitFont(ctx, t, availW, (availH * weights[i]) / sumW * 0.92, i === 0));
-    const total = sizes.reduce((a, b) => a + b, 0);
-    const gap = (availH - total) / (txt.length + 1);
-    let y = margin + gap;
-    const halo = s.watermark_enabled === "1" && logoImg;
-    ctx.textAlign = "center"; ctx.textBaseline = "middle";
-    txt.forEach((t, i) => {
-      ctx.font = `${i === 0 ? 800 : 700} ${sizes[i]}px ${FONT}`;
-      const cy = y + sizes[i] / 2;
-      if (halo) {  // fehér körvonal, hogy a vízjel ne zavarja az olvashatóságot
-        ctx.lineJoin = "round";
-        ctx.lineWidth = Math.max(3, sizes[i] * 0.22);
-        ctx.strokeStyle = "#fff";
-        ctx.strokeText(t, w / 2, cy);
-      }
-      ctx.fillStyle = "#000";
-      ctx.fillText(t, w / 2, cy);
-      y += sizes[i] + gap;
-    });
+  const m = Math.round(Math.min(w, h) * 0.06) + 2;          // margó
+  const inner = { x: m, y: m, w: w - 2 * m, h: h - 2 * m };
+  const withLogo = !!logoImg && s.watermark_enabled === "1";
+
+  if (txt.length || withLogo) {
+    const rest = txt.slice(1);
+    // felső sáv (sorszám + logó) és alsó sorok aránya
+    const topH = rest.length ? Math.round(inner.h * (rest.length === 1 ? 0.58 : 0.5)) : inner.h;
+    const top = { x: inner.x, y: inner.y, w: inner.w, h: topH };
+
+    if (withLogo) {
+      const sizePct = Math.max(30, Math.min(100, Number(s.watermark_size || 90))) / 100;
+      const strength = Math.max(0.03, Math.min(0.8, Number(s.watermark_strength || 35) / 100));
+      const logoH = topH * sizePct;
+      const logoW = Math.min(logoH * (logoImg.width / logoImg.height), inner.w * 0.42);
+      const gap = Math.round(m * 0.8);
+      const leftLogo = s.logo_side === "left";
+      const logoBox = { x: leftLogo ? top.x : top.x + top.w - logoW, y: top.y + (topH - logoH) / 2, w: logoW, h: logoH };
+      drawDitheredLogo(ctx, logoBox, strength);
+      top.w -= logoW + gap;
+      if (leftLogo) top.x += logoW + gap;
+    }
+    if (txt[0]) drawLine(ctx, txt[0], { ...top, h: top.h * 0.95 }, 800);
+
+    if (rest.length) {
+      const rowH = (inner.h - topH) / rest.length;
+      rest.forEach((t, i) => drawLine(ctx, t, { x: inner.x, y: inner.y + topH + i * rowH, w: inner.w, h: rowH * 0.9 }, 700));
+    }
   }
+
   if (s.label_rotate_180 === "1") {
     const copy = document.createElement("canvas");
     copy.width = w; copy.height = h;
     copy.getContext("2d").drawImage(canvas, 0, 0);
-    ctx.save();
-    ctx.translate(w, h); ctx.rotate(Math.PI);
-    ctx.drawImage(copy, 0, 0);
-    ctx.restore();
+    ctx.save(); ctx.translate(w, h); ctx.rotate(Math.PI); ctx.drawImage(copy, 0, 0); ctx.restore();
   }
 
   // 1 bites küszöbölés: csak tiszta fekete és fehér pont maradjon
