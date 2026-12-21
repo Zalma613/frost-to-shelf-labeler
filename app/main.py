@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
 from . import db, documents, logic, netinfo, printer
-from .db import RESOURCE_DIR, DATA_DIR, get_conn, get_settings, init_db, row_to_log, row_to_product
+from .db import BASE_DIR, RESOURCE_DIR, DATA_DIR, get_conn, get_settings, init_db, row_to_log, row_to_product
 
 @asynccontextmanager
 async def lifespan(_app):
@@ -734,6 +734,15 @@ def connect_info(request: Request):
     """A szerver helyi hálózati címei: ezeket kódolja a Beállítások QR-kódja a telefonos megnyitáshoz."""
     port = request.url.port or (443 if request.url.scheme == "https" else 80)
     return {"urls": [f"{request.url.scheme}://{ip}:{port}" for ip in netinfo.local_ips()]}
+
+
+@app.get("/api/cert")
+def download_cert():
+    """A (nyilvános) önaláírt tanúsítvány letöltése, hogy a telefon megbízhatónak jelölhesse. A kulcs sosem szolgálható ki."""
+    p = BASE_DIR / "certs" / "cert.pem"
+    if not p.exists():
+        raise HTTPException(404, "Nincs tanúsítvány (a szerver HTTP-n fut).")
+    return FileResponse(p, media_type="application/x-x509-ca-cert", filename="frost-to-shelf.crt")
 
 
 @app.get("/api/version")

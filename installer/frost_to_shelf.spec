@@ -5,7 +5,7 @@ from PyInstaller.utils.hooks import collect_all, collect_submodules
 ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))  # SPECPATH = installer/
 datas = [(ROOT + "/static", "static"), (ROOT + "/config.json", "."), (ROOT + "/templates/README.md", "templates")]
 binaries, hiddenimports = [], collect_submodules("uvicorn") + collect_submodules("app")
-for pkg in ("docx", "openpyxl", "tzdata", "bleak", "serial"):
+for pkg in ("cryptography", "docx", "openpyxl", "tzdata", "bleak", "serial"):
     d, b, h = collect_all(pkg)
     datas += d; binaries += b; hiddenimports += h
 
