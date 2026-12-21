@@ -25,6 +25,22 @@ PRODUCTS = [
 ]
 
 
+# naplócsoport és betűjel a papír naplóhoz (név eleje alapján)
+LOG_INFO = [
+    ("Szalámis", "wrap", ""), ("Sonkás", "wrap", ""), ("Mozzarellás", "wrap", ""),
+    ("Klasszikus", "kolbasz", "K"), ("Sajtos grill", "kolbasz", "S"), ("XXL magyaros", "kolbasz", "XXL M"),
+    ("XXL cheddaros", "kolbasz", "XXL CH"), ("XXL cheddar jalap", "kolbasz", "XXL CJ"),
+    ("Hot dog kifli", "kifli", "F"), ("XXL hot dog", "kifli", "F"), ("Grill csíkos", "kifli", "F"),
+]
+
+
+def log_info(name: str) -> tuple[str | None, str | None]:
+    for start, grp, pre in LOG_INFO:
+        if name.startswith(start):
+            return grp, pre or None
+    return None, None
+
+
 def main() -> None:
     db.init_db()
     if db.DB_PATH.exists():
@@ -44,8 +60,9 @@ def main() -> None:
                 code = None                       # ez a vonalkód már másik terméknél van
             conn.execute(
                 "INSERT INTO products(name, category, thaw_hours, shelf_life_days, shelf_life_hours, shelf_life_base,"
-                " is_quick_button, require_factory_expiry, barcode, sort_order) VALUES (?,?,?,?,?,'thawed',1,1,?,?)",
-                (name, cat, th, days, hours, code, order))
+                " is_quick_button, require_factory_expiry, barcode, sort_order, log_group, log_prefix)"
+                " VALUES (?,?,?,?,?,'thawed',1,1,?,?,?,?)",
+                (name, cat, th, days, hours, code, order, *log_info(name)))
             added += 1
             print(f"  új: {name}")
     print(f"Kész, {added} termék került be.")

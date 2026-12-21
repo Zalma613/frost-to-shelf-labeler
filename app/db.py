@@ -147,6 +147,12 @@ LOG_COLUMNS = {
     "closed_at": "TEXT",
     "doc_pending": "INTEGER NOT NULL DEFAULT 0",       # a Word/Excel írás nem sikerült: pótolandó
     "doc_pending_fmts": "TEXT",
+    "waste_qty": "INTEGER",                                # selejt db (papír napló), utólag adható meg
+}
+
+PRODUCT_COLUMNS = {
+    "log_group": "TEXT",                                   # papír napló csoportja: wrap | kolbasz | kifli
+    "log_prefix": "TEXT",                                  # sorszám betűjele a naplóban (K, S, XXL M, F …)
 }
 
 
@@ -155,6 +161,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
     for name, ddl in LOG_COLUMNS.items():
         if name not in cols:
             conn.execute(f"ALTER TABLE thaw_logs ADD COLUMN {name} {ddl}")
+    pcols = {r["name"] for r in conn.execute("PRAGMA table_info(products)")}
+    for name, ddl in PRODUCT_COLUMNS.items():
+        if name not in pcols:
+            conn.execute(f"ALTER TABLE products ADD COLUMN {name} {ddl}")
     _hash_plain_pin(conn)
     # a „nearest” kerekítés megszűnt (a fogyaszthatóságot felfelé is kerekítette)
     conn.execute("UPDATE settings SET value = 'safe' WHERE key = 'time_rounding' AND value = 'nearest'")

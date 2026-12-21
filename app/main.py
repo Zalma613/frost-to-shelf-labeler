@@ -123,10 +123,12 @@ class ProductIn(BaseModel):
     custom_label_text: Optional[str] = Field(None, max_length=300)
     template_name: Optional[str] = None
     sort_order: int = 0
+    log_group: Optional[Literal["wrap", "kolbasz", "kifli"]] = None
+    log_prefix: Optional[str] = Field(None, max_length=10)
     seq_next: Optional[int] = Field(None, ge=1, le=999999)  # a termék következő sorszáma (csak ha módosították)
     seq_next_expected: Optional[int] = Field(None, ge=1, le=999999)  # amit a szerkesztő megnyitáskor látott
 
-    @field_validator("barcode", "custom_label_text", "template_name", mode="before")
+    @field_validator("barcode", "custom_label_text", "template_name", "log_group", "log_prefix", mode="before")
     @classmethod
     def _empty_to_none(cls, v):
         if isinstance(v, str):
@@ -577,6 +579,20 @@ def download_document(name: str):
     if not path.exists():
         raise HTTPException(404, "Nincs ilyen fájl.")
     return FileResponse(path, filename=name)
+
+
+class WasteIn(BaseModel):
+    waste_qty: Optional[int] = Field(None, ge=0, le=999)
+
+
+@app.post("/api/logs/{log_id}/waste")
+def set_waste(log_id: int, data: WasteIn):
+    """Selejt darabszám utólagos rögzítése (a papír napló „selejt db” oszlopához)."""
+    with get_conn() as conn:
+        if not conn.execute("SELECT 1 FROM thaw_logs WHERE id = ?", (log_id,)).fetchone():
+            raise HTTPException(404, "Nincs ilyen bejegyzés.")
+        conn.execute("UPDATE thaw_logs SET waste_qty = ? WHERE id = ?", (data.waste_qty, log_id))
+        return row_to_log(conn.execute("SELECT * FROM thaw_logs WHERE id = ?", (log_id,)).fetchone())
 
 
 @app.post("/api/documents/rebuild", dependencies=[Depends(require_admin)])

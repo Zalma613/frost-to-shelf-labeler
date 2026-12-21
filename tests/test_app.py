@@ -774,3 +774,14 @@ def test_seed_real_products_is_idempotent(client, monkeypatch, tmp_path):
     assert (k["thaw_hours"], k["shelf_life_days"], k["require_factory_expiry"]) == (12, 4, 1)
     assert prods["Hot dog kifli sima"]["shelf_life_hours"] == 48
     assert client.post("/api/parse-barcode", json={"code": "01059980031671321727111610263202001"}).json()["product"]["name"] == k["name"]
+
+
+def test_log_group_prefix_and_waste(client):
+    pid = client.post("/api/products", json={"name": "Klasszikus teszt", "log_group": "kolbasz", "log_prefix": "K"}).json()["id"]
+    p = [x for x in client.get("/api/products").json() if x["id"] == pid][0]
+    assert p["log_group"] == "kolbasz" and p["log_prefix"] == "K"
+    assert client.post("/api/products", json={"name": "Rossz", "log_group": "x"}).status_code == 422
+    lid = client.post("/api/thaw", json={"product_id": pid}).json()["log"]["id"]
+    assert client.post(f"/api/logs/{lid}/waste", json={"waste_qty": 2}).json()["waste_qty"] == 2
+    assert client.post("/api/logs/99999/waste", json={"waste_qty": 1}).status_code == 404
+    assert client.post(f"/api/logs/{lid}/waste", json={"waste_qty": -1}).status_code == 422

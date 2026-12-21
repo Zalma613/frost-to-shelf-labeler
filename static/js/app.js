@@ -542,6 +542,8 @@ function productFormHtml(p, { learn = false } = {}) {
     <label class="switch"><input type="checkbox" name="require_factory_expiry" ${chk("require_factory_expiry")}><span class="track"></span>Gyári lejárat kötelező</label>
     ${learn ? "" : `
     <label class="field"><span>Következő sorszám</span><input class="input" name="seq_next" type="number" min="1" max="999999" value="${v("seq_next", 1)}" data-orig="${v("seq_next", 1)}"></label>
+    <label class="field"><span>Napló-csoport</span><select class="input" name="log_group">${[["", "—"], ["wrap", "Pizza wrap"], ["kolbasz", "Grillkolbász"], ["kifli", "Kifli / panini"]].map(([k, t]) => `<option value="${k}" ${v("log_group") === k ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+    <label class="field"><span>Betűjel a naplóban</span><input class="input" name="log_prefix" maxlength="10" value="${v("log_prefix")}" placeholder="pl. K, XXL M, F"></label>
     <label class="field"><span>Sorrend a listában</span><input class="input" name="sort_order" type="number" value="${v("sort_order", 0)}"></label>
     <label class="field full"><span>Saját matricaszöveg</span>
       <input class="input" name="custom_label_text" maxlength="300" value="${v("custom_label_text")}" placeholder="#{kod} | {nev} | {fog}">
@@ -562,6 +564,7 @@ function readProductForm(form) {
     is_quick_button: f.get("is_quick_button") === "on", require_factory_expiry: f.get("require_factory_expiry") === "on",
     custom_label_text: f.get("custom_label_text") || null, template_name: f.get("template_name") || null,
     sort_order: num("sort_order"),
+    log_group: f.get("log_group") || null, log_prefix: f.get("log_prefix") || null,
   };
   // a sorszám csak akkor megy a kérésbe, ha a felhasználó tényleg átírta (különben felülírná a közben nőtt számlálót)
   const sn = form.elements.seq_next;
