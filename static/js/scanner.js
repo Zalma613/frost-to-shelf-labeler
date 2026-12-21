@@ -76,8 +76,35 @@ async function useHtml5() {
     formatsToSupport: [F.EAN_13, F.EAN_8, F.CODE_128, F.UPC_A, F.UPC_E, F.ITF, F.CODE_39, F.DATA_MATRIX, F.QR_CODE],
     verbose: false,
   });
-  await h5.start({ facingMode: "environment" }, { fps: 12, qrbox: { width: 300, height: 160 } },
-    (text) => finish(text), () => {});
+  // Hátsó kamerát kérünk, de ha nincs ilyen (laptop, asztali gép), bármelyik kamera jó. Nagyobb felbontás = jobb vonalkódolvasás.
+  const cfg = {
+    fps: 15, qrbox: (w, h) => ({ width: Math.floor(Math.min(w, 520) * 0.9), height: Math.floor(Math.min(h, 360) * 0.5) }),
+    videoConstraints: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
+    experimentalFeatures: { useBarCodeDetectorIfSupported: true },
+  };
+  const onOk = (text) => finish(text);
+  try {
+    await h5.start({ facingMode: { ideal: "environment" } }, cfg, onOk, () => {});
+  } catch (e) {
+    if (!/NotFound|OverconstrainedError|Overconstrained/i.test(String(e?.name || e))) throw e;
+    const cams = await window.Html5Qrcode.getCameras();     // az ajánlott kamera nem elérhető: az első kamerát próbáljuk
+    if (!cams.length) throw e;
+    const { facingMode, ...vc } = cfg.videoConstraints;
+    await h5.start(cams[cams.length - 1].id, { ...cfg, videoConstraints: vc }, onOk, () => {});
+  }
+}
+
+/** Az olvasó hibái gyakran sima szövegek (nem Error): érthető magyar üzenetet adunk belőlük. */
+function cameraError(e) {
+  const raw = String(e?.message || e?.name || e || "");
+  const name = String(e?.name || raw);
+  let msg;
+  if (/NotAllowed|Permission|denied/i.test(name + raw)) msg = "Nincs kamera-engedély. Engedélyezd a böngésző címsorában a kamerát, majd próbáld újra.";
+  else if (/NotFound|no camera|Requested device/i.test(name + raw)) msg = "Nem találok kamerát ezen az eszközön. Írd be a vonalkódot kézzel, vagy használj kézi olvasót.";
+  else if (/NotReadable|TrackStart|in use/i.test(name + raw)) msg = "A kamerát egy másik program használja. Zárd be, és próbáld újra.";
+  else if (/könyvtár/.test(raw)) msg = raw;
+  else msg = `A kamera nem indult el (${raw || "ismeretlen hiba"}). Írd be a vonalkódot kézzel.`;
+  return new Error(msg);
 }
 
 /** Megnyitja a kamerát; a beolvasott kódot (vagy null-t) adja vissza. */
@@ -92,7 +119,7 @@ export async function scanBarcode() {
     if ("BarcodeDetector" in window) await useNative(); else await useHtml5();
   } catch (e) {
     await finish(null);
-    throw e;
+    throw cameraError(e);
   }
   return p;
 }
