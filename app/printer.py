@@ -261,7 +261,7 @@ async def print_data_url(data_url: str, quantity: int, settings: dict) -> None:
     mode = settings.get("print_mode")
     if mode == "usb":
         transport = SerialTransport(settings.get("serial_port", ""))
-    elif mode == "ble_server":
+    elif mode in ("ble_server", "bluetooth"):     # „bluetooth” = a böngészős mód; telefonról a szerver gép Bluetooth-ja nyomtat
         transport = BleTransport(settings.get("ble_name", "B1"))
     else:
         raise PrinterError("A szerveroldali nyomtatás nincs bekapcsolva (Admin → Beállítások → Nyomtatási mód).")

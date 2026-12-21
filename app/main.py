@@ -1,6 +1,7 @@
 """FastAPI alkalmazás: REST API + statikus frontend."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import re
 import sqlite3
@@ -15,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import db, documents, logic, netinfo, printer
+from . import a4, db, documents, logic, netinfo, printer
 from .db import BASE_DIR, RESOURCE_DIR, DATA_DIR, get_conn, get_settings, init_db, row_to_log, row_to_product
 
 @asynccontextmanager
@@ -222,7 +223,7 @@ class SettingsIn(BaseModel):
 
 
 PUBLIC_SETTING_KEYS = {
-    "label_width_mm", "label_height_mm", "print_mode", "a4_cols", "a4_rows", "serial_port", "ble_name", "print_density",
+    "label_width_mm", "label_height_mm", "print_mode", "a4_cols", "a4_rows", "a4_next", "serial_port", "ble_name", "print_density",
     "label_rotate_180", "label_pad_to_head", "allow_learning_without_pin",
     "seq_reset", "time_rounding", "label_template", "ask_qty_on_scan",
 }
@@ -724,6 +725,33 @@ async def print_image(data: PrintImageIn):
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(503, f"Nyomtatási hiba: {exc}")
     return {"ok": True}
+
+
+@app.post("/api/print-a4")
+async def print_a4(data: PrintImageIn):
+    """A4 matricalap: a szerver rakja össze és küldi a gép alapértelmezett nyomtatójára (nem a telefon nyomtat)."""
+    if len(data.image) > MAX_IMAGE_CHARS:
+        raise HTTPException(400, "Túl nagy kép (legfeljebb 2 MB).")
+    with get_conn() as conn:
+        s = get_settings(conn)
+    cols = min(8, max(1, int(s.get("a4_cols") or 3))); rows = min(20, max(1, int(s.get("a4_rows") or 8)))
+    start = int(s.get("a4_next") or 0) % (cols * rows)
+    try:
+        nxt = await asyncio.to_thread(a4.print_sheet, data.image, data.quantity, cols, rows, start, db.DATA_DIR / "print")
+    except printer.PrinterError as exc:
+        raise HTTPException(503, str(exc))
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(503, f"Nyomtatási hiba: {exc}")
+    with get_conn() as conn:
+        conn.execute("INSERT INTO settings(key, value) VALUES ('a4_next', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (str(nxt),))
+    return {"ok": True, "a4_next": nxt}
+
+
+@app.post("/api/print-a4/reset")
+def print_a4_reset():
+    with get_conn() as conn:
+        conn.execute("INSERT INTO settings(key, value) VALUES ('a4_next', '0') ON CONFLICT(key) DO UPDATE SET value = '0'")
+    return {"ok": True, "a4_next": 0}
 
 
 @app.exception_handler(ValueError)
