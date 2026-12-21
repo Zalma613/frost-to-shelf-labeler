@@ -10,7 +10,7 @@ Böngészőből használható alkalmazás a kiolvasztások rögzítésére: vona
 - **Termékenként saját szabály:** kiolvadási óra, fogyaszthatóság napban és/vagy órában, számítási alap (kiolvadástól vagy kivételtől), gyorsgomb, kötelező gyári lejárat, egyedi matricaszöveg és külön sablon.
 - **Sorszám termékenként:** minden terméknek saját futó száma van (a hotdog gyorsabban fogy, mint a wrap). A következő szám a terméknél állítható, az újrakezdés módja (soha / naponta / havonta) a Beállítások alatt.
 - **Egész órás idők:** a matricán és a Word/Excel naplóban egész órák szerepelnek. Alapból a fogyaszthatóság **lefelé** kerekedik, így a matricán soha nem áll későbbi határidő a valódinál. Átállítható „legközelebbi órára” vagy percre pontosra.
-- **Matrica:** bal oldalon a sorszám, jobb oldalon halványan a logó, alatta a fogyaszthatóság, pl. `#4` / `Fog: 2026.12.31. 15:00`. A róka-logó mindig rákerül, fix halványsággal, nincs hozzá beállítás. Cseréje: `static/img/fox.png` felülírása egy átlátszó hátterű fekete logóval.
+- **Matrica:** bal oldalon a sorszám, a jobb felső sarokban kicsi frost-to-shelf márkajel, a háttérben nagyon halvány róka-vízjel, alatta a fogyaszthatóság, pl. `#4` / `Fog: 2026.12.31. 15:00`. A róka mindig rákerül vízjelként, fix halványsággal, nincs hozzá beállítás. Cseréje: `static/img/fox.png` felülírása egy átlátszó hátterű fekete logóval.
 - **Napló:** havi `output/haccp_ÉÉÉÉ_HH.docx` és `.xlsx` fájlok, amelyek a sablonból jönnek létre. Lásd: [templates/README.md](templates/README.md).
 - **Matrica szerkesztése:** a 2 soros szöveg nyomtatás előtt átírható. Van egyedi matrica mód is, naplózás nélkül.
 - **Halvány logó:** a B1 nem tud szürkét nyomtatni, ezért a halvány hatást ritkított pontminta adja.

@@ -22,15 +22,20 @@ const BAYER8 = [
 
 // A logó mindig rákerül a matricára: halványan, de felismerhetően.
 const LOGO_URL = "/static/img/fox.png";
-const LOGO_STRENGTH = 0.45;   // a fekete részek ennyi %-a lesz pont → halvány, de kivehető
-const LOGO_SIZE = 0.96;       // a felső sáv magasságának ennyi része
+// A róka háttér-vízjel (a szöveg mögött, nagyon halványan), a saját márkajel kicsiben a jobb felső sarokban.
+const LOGO_STRENGTH = 0.16;   // a fekete részek ennyi %-a lesz pont → halvány vízjel
+const BRAND_URL = "/static/img/brand/logo-mark-positive.svg";
+const BRAND_MM = 4.5;         // a sarokban lévő márkajel mérete
 
-let logoImg = null;
+let logoImg = null, brandImg = null;
 
 export async function loadLogo() {
   const img = new Image();
   img.src = LOGO_URL;
   try { await img.decode(); logoImg = img; } catch { logoImg = null; }
+  const b = new Image();
+  b.src = BRAND_URL;
+  try { await b.decode(); brandImg = b; } catch { brandImg = null; }
 }
 
 export function labelSizePx(s) {
@@ -108,12 +113,13 @@ export function renderLabel(canvas, lines, s) {
     const top = { x: inner.x, y: inner.y, w: inner.w, h: topH };
 
     if (withLogo) {
-      const logoH = topH * LOGO_SIZE;
-      const logoW = Math.min(logoH * (logoImg.width / logoImg.height), inner.w * 0.42);
-      const gap = Math.round(m * 0.8);
-      const logoBox = { x: top.x + top.w - logoW, y: top.y + (topH - logoH) / 2, w: logoW, h: logoH };
-      drawDitheredLogo(ctx, logoBox, LOGO_STRENGTH);
-      top.w -= logoW + gap;
+      // vízjel: az egész belső területre, középre, a szöveg mögé
+      drawDitheredLogo(ctx, inner, LOGO_STRENGTH);
+    }
+    if (brandImg) {
+      const bs = Math.round(BRAND_MM * DPMM);
+      ctx.drawImage(brandImg, w - m - bs, m, bs, bs);
+      top.w -= bs + Math.round(m * 0.8);
     }
     if (txt[0]) drawLine(ctx, txt[0], { ...top, h: top.h * 0.95 }, 800);
 
