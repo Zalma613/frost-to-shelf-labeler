@@ -92,7 +92,8 @@ class ProductIn(BaseModel):
     custom_label_text: Optional[str] = Field(None, max_length=300)
     template_name: Optional[str] = None
     sort_order: int = 0
-    seq_next: Optional[int] = Field(None, ge=1, le=999999)  # a termék következő sorszáma
+    seq_next: Optional[int] = Field(None, ge=1, le=999999)  # a termék következő sorszáma (csak ha módosították)
+    seq_next_expected: Optional[int] = Field(None, ge=1, le=999999)  # amit a szerkesztő megnyitáskor látott
 
     @field_validator("barcode", "custom_label_text", "template_name", mode="before")
     @classmethod
@@ -174,6 +175,11 @@ def list_products(quick: bool = False):
 def _save_product(conn, data: ProductIn, pid: Optional[int] = None) -> dict:
     vals = data.model_dump()
     seq_next = vals.pop("seq_next", None)
+    expected = vals.pop("seq_next_expected", None)
+    if seq_next and pid is not None and seq_next != _next_seq(conn, pid, logic.now()):
+        cur_next = _next_seq(conn, pid, logic.now())
+        if expected is None or expected != cur_next:
+            raise HTTPException(409, f"Közben új kiolvasztás történt, a sorszám már #{cur_next}. Ellenőrizd és mentsd újra.")
     cols = list(vals.keys())
     try:
         if pid is None:

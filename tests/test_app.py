@@ -141,7 +141,7 @@ def test_full_flow(client, tmp_path):
     assert client.post("/api/parse-barcode", json={"code": "111"}).json()["product"] is None
 
     # a sorszámot a vezető a jelenlegi papíros számozás folytatásaként 4-re állítja (csak ennél a terméknél)
-    body = {**r.json(), "seq_next": 4}
+    body = {**r.json(), "seq_next": 4, "seq_next_expected": 1}
     assert client.put(f"/api/products/{pid}", json=body).json()["seq_next"] == 4
 
     prev = client.post("/api/thaw/preview", json={"product_id": pid}).json()
@@ -247,3 +247,19 @@ def test_old_db_migration(tmp_path, monkeypatch):
         row = dict(conn.execute("SELECT * FROM thaw_logs").fetchone())
         assert row["status"] == "open" and row["label_edited"] == 0 and row["product_name_snapshot"] == "Régi"
         assert db.get_settings(conn)["time_rounding"] == "safe"
+
+
+def test_product_edit_keeps_sequence(client):
+    pid = next(p["id"] for p in client.get("/api/products").json() if p["name"] == "Wrap")
+    form = {k: v for k, v in client.get("/api/products").json()[2].items() if k in
+            ("name", "category", "thaw_hours", "shelf_life_days", "shelf_life_hours", "shelf_life_base")}
+    for _ in range(3):
+        client.post("/api/thaw", json={"product_id": pid})
+    # szerkesztés a régi (nem módosított) sorszám nélkül: a számláló marad
+    assert client.put(f"/api/products/{pid}", json=form).json()["seq_next"] == 4
+    # szerkesztő régi állapotból: 409
+    r = client.put(f"/api/products/{pid}", json={**form, "seq_next": 10, "seq_next_expected": 1})
+    assert r.status_code == 409 and "#4" in r.json()["detail"]
+    # várt érték nélkül sem módosítható
+    assert client.put(f"/api/products/{pid}", json={**form, "seq_next": 10}).status_code == 409
+    assert client.put(f"/api/products/{pid}", json={**form, "seq_next": 10, "seq_next_expected": 4}).json()["seq_next"] == 10

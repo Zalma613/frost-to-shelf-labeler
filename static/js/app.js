@@ -384,7 +384,7 @@ function productFormHtml(p, { learn = false } = {}) {
     <label class="switch"><input type="checkbox" name="is_quick_button" ${chk("is_quick_button", learn)}><span class="track"></span>Gyorsgomb a kezdőképernyőn</label>
     <label class="switch"><input type="checkbox" name="require_factory_expiry" ${chk("require_factory_expiry")}><span class="track"></span>Gyári lejárat kötelező</label>
     ${learn ? "" : `
-    <label class="field"><span>Következő sorszám</span><input class="input" name="seq_next" type="number" min="1" max="999999" value="${v("seq_next", 1)}"></label>
+    <label class="field"><span>Következő sorszám</span><input class="input" name="seq_next" type="number" min="1" max="999999" value="${v("seq_next", 1)}" data-orig="${v("seq_next", 1)}"></label>
     <label class="field"><span>Sorrend a listában</span><input class="input" name="sort_order" type="number" value="${v("sort_order", 0)}"></label>
     <label class="field full"><span>Saját matricaszöveg</span>
       <input class="input" name="custom_label_text" maxlength="300" value="${v("custom_label_text")}" placeholder="#{kod} | {nev} | {fog}">
@@ -406,7 +406,11 @@ function readProductForm(form) {
     custom_label_text: f.get("custom_label_text") || null, template_name: f.get("template_name") || null,
     sort_order: num("sort_order"),
   };
-  if (f.get("seq_next")) out.seq_next = num("seq_next", 1);
+  // a sorszám csak akkor megy a kérésbe, ha a felhasználó tényleg átírta (különben felülírná a közben nőtt számlálót)
+  const sn = form.elements.seq_next;
+  if (sn && sn.value && sn.value !== sn.dataset.orig) {
+    out.seq_next = num("seq_next", 1); out.seq_next_expected = Number(sn.dataset.orig);
+  }
   return out;
 }
 
@@ -598,6 +602,8 @@ function openProduct(p) {
 $("#productForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const body = readProductForm(e.target);
+  if (state.editing && body.seq_next && body.seq_next < body.seq_next_expected
+      && (await ask({ title: "Sorszám csökkentése", text: "Ez duplikált kódokat okozhat. Biztos?", buttons: ["Mégse", "Csökkentem"], kind: "err" })) !== 1) return;
   try {
     if (state.editing) await api(`/api/products/${state.editing.id}`, { method: "PUT", body });
     else await api("/api/products", { method: "POST", body });
