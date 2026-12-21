@@ -325,11 +325,10 @@ def test_default_template_has_product_name():
     assert logic.build_label_lines(rec, None)[0] == "#4 Virsli / Hotdog"
 
 
-def test_label_toggles_settings(client):
+def test_label_logo_settings_removed(client):
     s = client.get("/api/settings").json()
-    assert s["label_watermark"] == "0" and s["label_brand_mark"] == "1"
-    assert client.put("/api/settings", json={"values": {"label_watermark": "2"}}).status_code == 400
-    assert client.put("/api/settings", json={"values": {"label_watermark": "1"}}).json()["label_watermark"] == "1"
+    assert "label_watermark" not in s and "label_brand_mark" not in s
+
 
 
 def test_active_list_and_close(client):

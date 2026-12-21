@@ -1,4 +1,4 @@
-import { renderLabel, toPrintCanvas, canvasToRows, loadLogo } from "./label.js";
+import { renderLabel, toPrintCanvas, canvasToRows } from "./label.js";
 import { NiimbotBle } from "./niimbot.js";
 import { scanBarcode } from "./scanner.js";
 
@@ -968,7 +968,6 @@ setInterval(() => { if (state.view === "home" && !document.hidden) loadToday(); 
     state.settings = await api("/api/settings");
     printer.namePrefix = state.settings.ble_name || "B1";
     checkVersion();
-    await loadLogo();
     await loadProducts();
   } catch (e) { toast(`Nincs kapcsolat a szerverrel: ${e.message}`, "err"); }
   updatePrinterBtn();

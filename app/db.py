@@ -76,8 +76,6 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "time_rounding": "safe",          # safe | minute – a matricán szereplő idők kerekítése egész órára
     "label_template": "",             # üres = alapsablon; a termék saját matricaszövege ezt felülírja
     "ask_qty_on_scan": "0",           # 0|1 – beolvasás után kérdezze meg a darabszámot (alapból ki)
-    "label_watermark": "0",           # 0|1 – halvány róka-vízjel a matricán
-    "label_brand_mark": "1",          # 0|1 – kis márkajel a sarokban (40×20 mm-nél kisebb címkén nem kerül rá)
     "label_width_mm": "40",
     "label_height_mm": "20",
     "print_mode": "bluetooth",        # bluetooth | usb | ble_server | a4 | none
