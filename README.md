@@ -28,7 +28,7 @@ Python 3.11 vagy újabb kell.
 
 ### Windows (telepítővel, Python nélkül)
 Töltsd le a legfrissebb `FrostToShelf-Setup-x.y.z.exe` fájlt a GitHub **Releases** oldalról, és futtasd. Rendszergazdai jog nem kell. Indítás után a böngésző magától megnyílik a http://localhost:8000 címen. Az adatok (adatbázis, napló, sablonok) a `%LOCALAPPDATA%\FrostToShelf` mappában vannak, és frissítéskor megmaradnak.
-Új kiadás készítése: `git tag v1.0.0 && git push origin v1.0.0`. A GitHub Actions megépíti a telepítőt, és kiadásként csatolja.
+Új kiadás: írd át a `VERSION` fájlt (pl. `1.1.0`), és told a `main` ágra: a GitHub Actions megépíti a telepítőt, és `v1.1.0` kiadásként csatolja. (Tag pusholása is működik.)
 
 ### Windows (Pythonnal)
 1. Telepítsd a Pythont a [python.org](https://www.python.org/downloads/) oldalról, és pipáld be az „Add to PATH” opciót.
