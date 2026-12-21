@@ -211,6 +211,11 @@ def clean_barcode(raw: str | None) -> str:
     return s.replace(GS, "").strip()
 
 
+def split_barcodes(value: str | None) -> list[str]:
+    """Több vonalkód egy mezőben: szóköz, vessző vagy pontosvessző választja el."""
+    return [c for c in re.split(r"[\s,;]+", value or "") if c]
+
+
 def normalize_barcode(code: str | None) -> str:
     """Összehasonlításhoz: numerikus kódnál a vezető nullák nem számítanak
     (EAN-13 == GTIN-14 0-val kezdve), egyébként kis-nagybetű független."""
@@ -243,8 +248,10 @@ def analyze_barcode(raw: str) -> dict:
 def find_product(products: list[dict], lookup_codes: list[str]) -> dict | None:
     wanted = {normalize_barcode(c) for c in lookup_codes if c}
     for p in products:
-        if p.get("barcode") and normalize_barcode(p["barcode"]) in wanted:
-            return p
+        # egy terméknél több vonalkód is lehet (pl. karton és darab), szóközzel, vesszővel vagy ;-vel elválasztva
+        for code in split_barcodes(p.get("barcode")):
+            if normalize_barcode(code) in wanted:
+                return p
     return None
 
 

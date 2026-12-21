@@ -62,6 +62,10 @@ A kamera és a Web Bluetooth telefonon csak HTTPS-en vagy `localhost` címen mű
 
 **Egyszeri lépés telefononként:** az első megnyitáskor a böngésző figyelmeztet (önaláírt tanúsítvány), koppints a **Speciális → Tovább a (cím) oldalra** gombra. A kamera és a Bluetooth ezután működik. Ha a figyelmeztetést véglegesen el akarod tüntetni, a Beállítások → „Megnyitás telefonon” alatt letöltheted a tanúsítványt (`/api/cert`), és telepítheted: Android: Beállítások → Biztonság → Titkosítás és hitelesítő adatok → Tanúsítvány telepítése → CA-tanúsítvány; iPhone: megnyitás után Beállítások → Letöltött profil → Telepítés, majd Beállítások → Általános → Névjegy → Tanúsítványbizalmi beállítások → bekapcsolás. Csak a nyilvános tanúsítvány tölthető le, a kulcs nem.
 
+## Termékek a papír napló szerint
+
+`python seed_real_products.py` egyszer felveszi a papír „Felengedési napló” termékeit (3 pizza wrap: +8 óra, 10 nap; 5 Bóly grillkolbász: +12 óra, 4 nap; hot dog kifli sima, XXL hot dog kifli, grill csíkos panini: +1 óra, 48 óra). Előtte biztonsági másolat készül a `data/` mappában, a már meglévő termékekhez nem nyúl. Egy terméknél több vonalkód is lehet (pl. karton és darab): szóközzel vagy vesszővel elválasztva a Vonalkód mezőben.
+
 ## Megnyitás telefonról (QR)
 
 A Beállítások alján a „Megnyitás telefonon” kártya a szerver helyi hálózati címét mutatja QR-kódként. A telefon kamerájával beolvasva megnyílik az app (ugyanazon a Wi-Fi-n). A kód a böngészőben készül, internet nem kell hozzá; a QR-könyvtár a `static/vendor/` mappában van (MIT). Ha több hálózati kártya van, a kód az elsőt kódolja, a többi címet szövegként is kiírja.

@@ -136,7 +136,10 @@ class ProductIn(BaseModel):
     @field_validator("barcode")
     @classmethod
     def _clean_barcode(cls, v):
-        return logic.clean_barcode(v) or None if v else None
+        if not v:
+            return None
+        codes = [logic.clean_barcode(c) for c in logic.split_barcodes(v)]
+        return " ".join(c for c in codes if c) or None
 
     @field_validator("template_name")
     @classmethod

@@ -749,3 +749,28 @@ def test_cert_download_serves_only_public_cert(client, tmp_path, monkeypatch):
     certs.make_cert(["localhost"])
     r = client.get("/api/cert")
     assert r.status_code == 200 and b"BEGIN CERTIFICATE" in r.content and b"PRIVATE" not in r.content
+
+
+def test_real_barcodes_from_photos():
+    gs1 = logic.analyze_barcode("01059980031671321727111610263202001")          # Pick XXL cheddar kolbász, GS1-128
+    assert gs1["gtin"] == "05998003167132" and gs1["factory_expiry"] == date(2027, 11, 16) and not gs1["expiry_uncertain"]
+    assert logic.analyze_barcode("8594010436895")["factory_expiry"] is None      # wrap karton, EAN-13
+    assert logic.analyze_barcode("5995197000436")["gtin"] is None               # egyedi wrap, a lejárat nincs a kódban
+
+
+def test_product_with_several_barcodes(client):
+    r = client.post("/api/products", json={"name": "Mozzarellás wrap", "barcode": " 5995197000436, 8594010436895 "})
+    assert r.status_code == 201 and r.json()["barcode"] == "5995197000436 8594010436895"
+    for code in ("5995197000436", "8594010436895"):
+        assert client.post("/api/parse-barcode", json={"code": code}).json()["product"]["name"] == "Mozzarellás wrap"
+
+
+def test_seed_real_products_is_idempotent(client, monkeypatch, tmp_path):
+    import seed_real_products as srp
+    srp.main(); srp.main()
+    prods = {p["name"]: p for p in client.get("/api/products").json()}
+    assert len([n for n in prods if n in {x[0] for x in srp.PRODUCTS}]) == 11
+    k = prods["XXL cheddaros grillkolbász"]
+    assert (k["thaw_hours"], k["shelf_life_days"], k["require_factory_expiry"]) == (12, 4, 1)
+    assert prods["Hot dog kifli sima"]["shelf_life_hours"] == 48
+    assert client.post("/api/parse-barcode", json={"code": "01059980031671321727111610263202001"}).json()["product"]["name"] == k["name"]
