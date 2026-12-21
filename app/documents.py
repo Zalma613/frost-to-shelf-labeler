@@ -16,9 +16,9 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import column_index_from_string, get_column_letter
 
-from .db import BASE_DIR
+from .db import BASE_DIR, RESOURCE_DIR
 
-CONFIG_PATH = BASE_DIR / "config.json"
+CONFIG_PATH = BASE_DIR / "config.json" if (BASE_DIR / "config.json").exists() else RESOURCE_DIR / "config.json"
 _lock = threading.RLock()
 
 COLUMN_TITLES = {

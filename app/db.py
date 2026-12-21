@@ -1,11 +1,20 @@
 """SQLite adatbázis: séma, kapcsolat, alapadatok."""
 from __future__ import annotations
 
+import os
 import sqlite3
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 
-BASE_DIR = Path(__file__).resolve().parent.parent
+if getattr(sys, "frozen", False):
+    # Telepített (PyInstaller) változat: a csomagolt fájlok a RESOURCE_DIR-ben vannak,
+    # a felhasználói adatok (adatbázis, napló, sablonok) frissítéskor is megmaradnak.
+    RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
+    BASE_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "FrostToShelf"
+    BASE_DIR.mkdir(parents=True, exist_ok=True)
+else:
+    BASE_DIR = RESOURCE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
 DB_PATH = DATA_DIR / "fresh_corner.db"
 

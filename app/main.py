@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
 from . import documents, logic, printer
-from .db import BASE_DIR, DATA_DIR, get_conn, get_settings, init_db, row_to_log, row_to_product
+from .db import RESOURCE_DIR, DATA_DIR, get_conn, get_settings, init_db, row_to_log, row_to_product
 
 @asynccontextmanager
 async def lifespan(_app):
@@ -22,7 +22,7 @@ async def lifespan(_app):
 
 
 app = FastAPI(title="Fresh Corner kiolvasztás", version="1.0.0", lifespan=lifespan)
-STATIC_DIR = BASE_DIR / "static"
+STATIC_DIR = RESOURCE_DIR / "static"
 SAFE_NAME = re.compile(r"^[A-Za-z0-9_\-]{1,60}$")
 
 

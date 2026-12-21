@@ -22,7 +22,11 @@ Böngészőből használható alkalmazás a kiolvasztások rögzítésére: vona
 
 Python 3.11 vagy újabb kell.
 
-### Windows
+### Windows (telepítővel, Python nélkül)
+Töltsd le a legfrissebb `FrostToShelf-Setup-x.y.z.exe` fájlt a GitHub **Releases** oldalról, és futtasd. Rendszergazdai jog nem kell. Indítás után a böngésző magától megnyílik a http://localhost:8000 címen. Az adatok (adatbázis, napló, sablonok) a `%LOCALAPPDATA%\FrostToShelf` mappában vannak, és frissítéskor megmaradnak.
+Új kiadás készítése: `git tag v1.0.0 && git push origin v1.0.0`. A GitHub Actions megépíti a telepítőt, és kiadásként csatolja.
+
+### Windows (Pythonnal)
 1. Telepítsd a Pythont a [python.org](https://www.python.org/downloads/) oldalról, és pipáld be az „Add to PATH” opciót.
 2. Kattints duplán a `start_windows.bat` fájlra. Első indításkor magától telepíti a szükséges csomagokat.
 3. Nyisd meg a böngészőben: http://localhost:8000

@@ -1,11 +1,14 @@
 """Indítás: python run.py [--port 8000] [--https]"""
 import argparse
 import socket
+import sys
+import threading
+import webbrowser
 from pathlib import Path
 
 import uvicorn
 
-BASE = Path(__file__).resolve().parent
+from app.db import BASE_DIR as BASE  # telepítve: %LOCALAPPDATA%\FrostToShelf
 
 
 def local_ips() -> list[str]:
@@ -40,7 +43,14 @@ def main() -> None:
     for ip in local_ips():
         print(f"    Hálózaton:      {scheme}://{ip}:{args.port}")
     print()
-    uvicorn.run("app.main:app", host=args.host, port=args.port, **ssl)
+    frozen = getattr(sys, "frozen", False)
+    if frozen:  # telepített változat: böngésző automatikus megnyitása
+        threading.Timer(1.5, lambda: webbrowser.open(f"{scheme}://localhost:{args.port}")).start()
+    target = "app.main:app"
+    if frozen:  # PyInstallerben a szöveges import nem megbízható
+        from app.main import app
+        target = app
+    uvicorn.run(target, host=args.host, port=args.port, **ssl)
 
 
 if __name__ == "__main__":

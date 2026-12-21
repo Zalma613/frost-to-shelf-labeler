@@ -1,0 +1,67 @@
+name: Windows telepítő
+
+on:
+  push:
+    tags: ["v*"]          # pl. git tag v1.0.0 && git push --tags -> GitHub Release
+  workflow_dispatch:       # kézi indítás: csak az artifactot építi, release nélkül
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Verzió meghatározása
+        id: ver
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF_NAME#v}"; else v="0.0.${GITHUB_RUN_NUMBER}"; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Függőségek és tesztek
+        run: |
+          python -m pip install -r requirements.txt pyinstaller
+          python -m pytest -q
+
+      - name: Ikon készítése a logóból
+        run: python -c "from PIL import Image; im=Image.open('static/img/fox.png').convert('RGBA'); im.save('installer/app.ico', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+
+      - name: PyInstaller
+        run: pyinstaller installer/frost_to_shelf.spec --noconfirm
+
+      - name: Gyors füsttesz a csomagolt programon
+        shell: pwsh
+        run: |
+          $p = Start-Process dist\FrostToShelf\FrostToShelf.exe -ArgumentList "--port","8765" -PassThru
+          $ok = $false
+          foreach ($i in 1..20) {
+            Start-Sleep -Seconds 1
+            try { if ((Invoke-WebRequest http://127.0.0.1:8765/static/index.html -UseBasicParsing -ErrorAction Stop).StatusCode -eq 200) { $ok = $true; break } } catch {}
+          }
+          Stop-Process -Id $p.Id -Force
+          if (-not $ok) { throw "A csomagolt alkalmazás nem indult el" }
+
+      - name: Inno Setup telepítő
+        run: |
+          choco install innosetup -y --no-progress
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=${{ steps.ver.outputs.version }}" installer\frost_to_shelf.iss
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FrostToShelf-Setup
+          path: dist-installer/*.exe
+
+      - name: GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist-installer/*.exe
+          generate_release_notes: true
