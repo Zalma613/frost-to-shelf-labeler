@@ -359,10 +359,7 @@ async function openConfirm(product, { barcode = null, factoryExpiry = null, unce
   $("#cConsume").textContent = fmtShort(preview.label_consume_until || preview.consume_until);
   $("#cExpiry").value = factoryExpiry || "";
   setSuggest(null);
-  if (product.require_factory_expiry && !factoryExpiry) {   // a vonalkód-olvasás képkockáján a háttérben megnézzük, látszik-e a lejárat
-    const fr = takeLastFrame();
-    if (fr) readExpiry(fr, fr.width, fr.height).then((r) => { if (r.date && state.confirm?.product.id === product.id && !$("#cExpiry").value) suggestExpiry(r.date); }).catch(() => {});
-  }
+  if (product.require_factory_expiry && !factoryExpiry && barcode) autoExpiry(product);   // beolvasás után a lejáratot is magától keresi
   $("#cExpReq").classList.toggle("hidden", !product.require_factory_expiry);
   $("#cExpWarn").classList.toggle("hidden", !uncertain);
   $("#cQty").textContent = String(qty); $("#cQty").dataset.v = String(qty);
@@ -387,6 +384,15 @@ $("#cExpScan").addEventListener("click", async () => {
   preloadOcr();
   try { const d = await scanExpiry(); if (d) suggestExpiry(d); } catch (e) { toast(e?.message || String(e), "err"); }
 });
+
+// Előbb a vonalkód képkockáján nézi meg a dátumot, ha ott nincs, megnyitja a kamerát a lejárathoz (Mégse-vel kihagyható).
+async function autoExpiry(product) {
+  const still = () => state.confirm?.product.id === product.id && !state.confirm.done && !$("#cExpiry").value;
+  const fr = takeLastFrame();
+  if (fr) { try { const r = await readExpiry(fr, fr.width, fr.height); if (r.date && still()) return suggestExpiry(r.date); } catch { /* marad a kamera */ } }
+  if (!still()) return;
+  try { const d = await scanExpiry(); if (d && still()) suggestExpiry(d); } catch (e) { toast(e?.message || String(e), "err"); }
+}
 
 function drawConfirm() { renderLabel($("#cCanvas"), state.confirm.labelLines, state.settings); }
 function resetSaveBtn() { const b = $("#cSave"); b.disabled = false; $("use", b).setAttribute("href", "#i-print"); setBtnProgress(b, 0, "Mentés és nyomtatás"); }

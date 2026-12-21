@@ -32,11 +32,13 @@ async function getWorker() {
 }
 
 /** Szürkeárnyalatos, kontrasztnyújtott másolat OCR-hez (max. `maxW` px széles). */
-function prepare(src, sw, sh, maxW = 1600) {
-  const k = Math.min(1, maxW / sw), w = Math.round(sw * k), h = Math.round(sh * k);
+function prepare(src, sw, sh, crop, maxW = 1600) {
+  let sx = 0, sy = 0, cw = sw, ch = sh;
+  if (crop) { cw = Math.round(sw * crop[2]); ch = Math.round(Math.min(sh, cw * 0.75)); sx = Math.max(0, Math.min(sw - cw, Math.round(sw * crop[0] - cw / 2))); sy = Math.max(0, Math.min(sh - ch, Math.round(sh * crop[1] - ch / 2))); }
+  const k = Math.min(crop ? 2 : 1, maxW / cw), w = Math.round(cw * k), h = Math.round(ch * k);
   const c = document.createElement("canvas"); c.width = w; c.height = h;
   const g = c.getContext("2d", { willReadFrequently: true });
-  g.drawImage(src, 0, 0, w, h);
+  g.drawImage(src, sx, sy, cw, ch, 0, 0, w, h);
   const im = g.getImageData(0, 0, w, h), d = im.data, hist = new Uint32Array(256);
   for (let i = 0; i < d.length; i += 4) { const y = (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8; d[i] = y; hist[y]++; }
   const n = w * h; let a = 0, lo = 0, hi = 255;
@@ -49,9 +51,9 @@ function prepare(src, sw, sh, maxW = 1600) {
 }
 
 /** Egy képkockából (video/canvas) kiolvassa a lejáratot: { date: "YYYY-MM-DD" | null, text }. */
-export async function readExpiry(src, sw, sh) {
+export async function readExpiry(src, sw, sh, crop = null) {
   const w = await getWorker();
-  const { data } = await w.recognize(prepare(src, sw, sh));
+  const { data } = await w.recognize(prepare(src, sw, sh, crop));
   return { date: parseExpiry(data.text), text: data.text };
 }
 
