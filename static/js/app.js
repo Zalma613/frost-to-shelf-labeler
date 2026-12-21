@@ -19,12 +19,28 @@ const printer = new NiimbotBle();
 // ---------------------------------------------------------------------------
 const pin = () => sessionStorage.getItem("adminPin") || "";
 
+// Szerver-elérhetőség: hálózati hibánál piros sáv, amíg a /api/settings ping újra sikeres nem lesz (10 s-onként)
+let offline = false, offlineTimer = null;
+function setOffline(on) {
+  if (on === offline) return;
+  offline = on;
+  $("#offlineBar").classList.toggle("hidden", !on);
+  clearInterval(offlineTimer);
+  if (on) offlineTimer = setInterval(() => { fetch("/api/settings").then((r) => { if (r.ok) setOffline(false); }).catch(() => {}); }, 10000);
+}
+
 async function api(path, opts = {}) {
   const headers = { ...(opts.headers || {}) };
   if (pin()) headers["X-Admin-Pin"] = pin();
   let body = opts.body;
   if (body && !(body instanceof FormData)) { headers["Content-Type"] = "application/json"; body = JSON.stringify(body); }
-  const res = await fetch(path, { method: opts.method || "GET", headers, body });
+  let res;
+  try { res = await fetch(path, { method: opts.method || "GET", headers, body }); }
+  catch (e) {
+    if (e instanceof TypeError) { setOffline(true); throw new Error("Nincs kapcsolat a szerverrel."); }
+    throw e;
+  }
+  if (offline) setOffline(false);
   if (!res.ok) {
     let msg = `A szerver hibát jelzett (${res.status}).`, data = null;
     try {
@@ -103,7 +119,6 @@ function isDirty() {
   if (state.view === "confirm" && c && !c.done) return c.edited || !!c.nameOverride || ($("#cExpiry").value || "") !== (c.expiry0 || "");
   if (state.view === "settings") return state.dirty.settings;
   if (state.view === "product" || state.view === "learn") return state.dirty.form;
-  if (state.view === "custom") return customLines().some((l) => l.trim());
   return false;
 }
 function show(view) {

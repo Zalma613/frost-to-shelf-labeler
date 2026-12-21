@@ -9,9 +9,11 @@ Böngészőből használható alkalmazás a kiolvasztások rögzítésére: vona
 - **Ismeretlen vonalkód:** azonnal megjelenik az „Új vonalkód!” űrlap. Mentés után a kiolvasztás folytatódik.
 - **Termékenként saját szabály:** kiolvadási óra, fogyaszthatóság napban és/vagy órában, számítási alap (kiolvadástól vagy kivételtől), gyorsgomb, kötelező gyári lejárat, egyedi matricaszöveg és külön sablon.
 - **Sorszám termékenként:** minden terméknek saját futó száma van (a hotdog gyorsabban fogy, mint a wrap). A következő szám a terméknél állítható, az újrakezdés módja (soha / naponta / havonta) a Beállítások fülön.
-- **Egész órás idők:** a matricán és a Word/Excel naplóban egész órák szerepelnek. Alapból a fogyaszthatóság **lefelé** kerekedik, így a matricán soha nem áll későbbi határidő a valódinál. Átállítható „legközelebbi órára” vagy percre pontosra.
-- **Matrica:** bal oldalon a sorszám, a jobb felső sarokban kicsi frost-to-shelf márkajel, a háttérben nagyon halvány róka-vízjel, alatta a fogyaszthatóság, pl. `#4` / kis „Fogyasztható / Consume by” felirat / `2026.12.31. 15:00`. A róka mindig rákerül vízjelként, fix halványsággal, nincs hozzá beállítás. Cseréje: `static/img/fox.png` felülírása egy átlátszó hátterű fekete logóval.
+- **Egész órás idők:** a matricán és a Word/Excel naplóban egész órák szerepelnek. A kerekítés csak a **matricára** vonatkozik: a kiolvadás felfelé, a fogyaszthatóság lefelé kerekedik, így a matricán soha nem áll későbbi határidő a valódinál. A napló (Word/Excel, adatbázis) a valódi, percre pontos időt tárolja. Átállítható percre pontosra.
+- **Matrica:** bal oldalon a sorszám, a jobb felső sarokban kicsi frost-to-shelf márkajel, a háttérben nagyon halvány róka-vízjel, alatta a fogyaszthatóság, pl. `#4` / kis „Fogyasztható / Consume by” felirat / `2026.12.31. 15:00`. A róka-vízjel és a márkajel a Beállításokban kapcsolható (alapból a márkajel be, a vízjel ki). Cseréje: `static/img/fox.png` felülírása egy átlátszó hátterű fekete logóval.
 - **Napló:** havi `output/haccp_ÉÉÉÉ_HH.docx` és `.xlsx` fájlok, amelyek a sablonból jönnek létre. Lásd: [templates/README.md](templates/README.md).
+- **Pulton lévő tételek:** a főképernyőn a még le nem zárt kiolvasztások, lejárat szerint rendezve (lejárt: piros, 3 órán belül lejáró: sárga). „Elfogyott” / „Kidobva” gombbal zárhatók.
+- **Egyedi matrica:** csak vezetői PIN-nel nyomtatható, naplózódik, és határidős (dátumos) szöveg nem engedett.
 - **Matrica szerkesztése:** a 2 soros szöveg nyomtatás előtt átírható. Van egyedi matrica mód is, naplózás nélkül.
 - **Halvány logó:** a B1 nem tud szürkét nyomtatni, ezért a halvány hatást ritkított pontminta adja.
 - **Márka:** a `static/img/brand/` mappában vannak a frost-to-shelf-labeler logók (mark, badge, lockup, wordmark).
