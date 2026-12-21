@@ -6,7 +6,8 @@
   <meta name="theme-color" content="#0a1722">
   <meta name="color-scheme" content="dark">
   <title>Frost to Shelf</title>
-  <link rel="icon" href="/static/img/brand/logo-badge-positive.svg" type="image/svg+xml">
+  <link rel="icon" href="/static/img/brand/logo-badge-negative.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/static/img/brand/icons/icon-180.png">
   <link rel="manifest" href="/static/manifest.webmanifest">
   <link rel="stylesheet" href="/static/css/style.css">
 </head>
@@ -29,7 +30,7 @@
 </svg>
 
 <header class="topbar">
-  <button type="button" class="brand js-home" aria-label="Főmenü"><span>Frost to Shelf</span></button>
+  <button type="button" class="brand js-home" aria-label="Főmenü"><img src="/static/img/brand/ui/logo-lockup-horizontal.svg" alt="Frost to Shelf" class="brand-lockup"></button>
   <button id="printerBtn" type="button" class="printer-pill" data-state="off">
     <span class="dot"></span><span class="label">Nyomtató</span>
   </button>
@@ -200,7 +201,7 @@
   <!-- ======================= ADMIN ======================= -->
   <section id="view-admin" class="view hidden" role="tabpanel" aria-labelledby="tab-admin">
     <div id="adminLock" class="panel lock hidden">
-      <svg class="ico ico-lg"><use href="#i-lock"/></svg>
+      <img src="/static/img/brand/ui/logo-lockup-stacked.svg" alt="Frost to Shelf" class="lock-logo">
       <h2>Vezetői belépés</h2>
       <input type="password" inputmode="numeric" class="input pin js-pin" placeholder="PIN-kód" aria-label="PIN-kód">
       <button type="button" class="btn btn-primary wide js-pin-ok">Belépés</button>
@@ -221,7 +222,7 @@
   <!-- ======================= BEÁLLÍTÁSOK ======================= -->
   <section id="view-settings" class="view hidden" role="tabpanel" aria-labelledby="tab-settings">
     <div id="settingsLock" class="panel lock hidden">
-      <svg class="ico ico-lg"><use href="#i-lock"/></svg>
+      <img src="/static/img/brand/ui/logo-lockup-stacked.svg" alt="Frost to Shelf" class="lock-logo">
       <h2>Vezetői belépés</h2>
       <input type="password" inputmode="numeric" class="input pin js-pin" placeholder="PIN-kód" aria-label="PIN-kód">
       <button type="button" class="btn btn-primary wide js-pin-ok">Belépés</button>

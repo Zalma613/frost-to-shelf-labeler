@@ -523,6 +523,9 @@ main { padding-top: 6px; padding-bottom: 24px; }
 .toast { bottom: calc(var(--nav-h) + 16px + env(safe-area-inset-bottom)); background: var(--ink); color: var(--paper); border: 0; font-weight: 500; box-shadow: none; }
 .toast-ico { background: var(--paper); color: var(--go); }
 
+.brand-lockup { height: 40px; width: auto; display: block; margin-left: -4px; }
+.lock-logo { height: 120px; width: auto; display: block; }
+
 /* kezdőképernyő: nagy szám, kártyák, szűk gombsor, alul a Beolvasás */
 #view-home { padding-bottom: 96px; }
 .hero { display: flex; align-items: flex-end; gap: 14px; margin: 18px 0 2px; }
