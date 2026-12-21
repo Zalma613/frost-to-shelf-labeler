@@ -233,19 +233,24 @@ class NiimbotB1:
             except PrinterError:
                 pass
             await asyncio.sleep(0.3 if status_timeout is None else 0.02)
+        # hiba esetén is lezárjuk a nyomtatót (END_PRINT), és csak utána dobjuk az eredeti hibát
+        failure = None
         if page < quantity:
-            raise PrinterError(f"A nyomtató nem igazolta a nyomtatást ({page}/{quantity} kész). "
-                               "Van címke, zárva a fedél?")
-
-        for _ in range(end_tries):
+            failure = PrinterError(f"A nyomtató nem igazolta a nyomtatást ({page}/{quantity} kész). "
+                                   "Van címke, zárva a fedél?")
+        ended = False
+        for _ in range(min(end_tries, 3) if failure else end_tries):
             try:
                 r = await self.transceive(Cmd.END_PRINT, b"\x01", timeout=1.0 if status_timeout is None else 0.05)
                 if r and r[0]:
+                    ended = True
                     break
             except PrinterError:
                 pass
             await asyncio.sleep(0.2 if status_timeout is None else 0.01)
-        else:
+        if failure:
+            raise failure
+        if not ended:
             raise PrinterError("A nyomtatás lezárása nem sikerült. Ellenőrizd a nyomtatót.")
 
 

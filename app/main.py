@@ -47,8 +47,11 @@ def _client_ip(request: Request) -> str:
 
 def require_admin(request: Request, x_admin_pin: Optional[str] = Header(default=None)) -> None:
     with get_conn() as conn:
-        stored = get_settings(conn).get("admin_pin") or ""
+        s = get_settings(conn)
+    stored = s.get("admin_pin") or ""
     if not stored:
+        if s.get("pin_setup_done") != "1":
+            raise HTTPException(403, "Előbb állíts be vezetői PIN-t a Beállítások fülön.")
         return
     ip, now = _client_ip(request), time.monotonic()
     st = _pin_fails.setdefault(ip, {"fails": 0, "until": 0.0, "lock": PIN_LOCK_BASE})
@@ -188,7 +191,7 @@ class SettingsIn(BaseModel):
 PUBLIC_SETTING_KEYS = {
     "label_width_mm", "label_height_mm", "print_mode", "serial_port", "ble_name", "print_density",
     "label_rotate_180", "label_pad_to_head", "allow_learning_without_pin",
-    "seq_reset", "time_rounding", "label_template", "label_watermark", "label_brand_mark",
+    "seq_reset", "time_rounding", "label_template", "label_watermark", "label_brand_mark", "ask_qty_on_scan",
 }
 
 
@@ -235,7 +238,7 @@ def create_product(data: ProductIn, request: Request, x_admin_pin: Optional[str]
     with get_conn() as conn:
         s = get_settings(conn)
         pin_set = bool(s.get("admin_pin"))
-        is_admin = not pin_set
+        is_admin = not pin_set and s.get("pin_setup_done") == "1"
         if pin_set and x_admin_pin:
             require_admin(request, x_admin_pin)       # hibás PIN: 401 / zárolás
             is_admin = True
@@ -395,13 +398,18 @@ def _track_pending(log_id: int, result: dict) -> None:
 
 
 def flush_pending() -> None:
-    """Pótolja a korábban nem sikerült Word/Excel sorokat (csak a hiányzó formátumba, így nincs duplikálás)."""
+    """Pótolja a korábban nem sikerült Word/Excel sorokat. A hónap fájljait az adatbázisból építi újra,
+    így a napló időrendben marad. Ha a fájl nyitva van, a sorok függőben maradnak."""
     with get_conn() as conn:
-        rows = conn.execute("SELECT * FROM thaw_logs WHERE doc_pending = 1 ORDER BY removed_at, id").fetchall()
-    for r in rows:
-        log = row_to_log(r)
-        fmts = [f for f in (r["doc_pending_fmts"] or "").split(",") if f] or None
-        _track_pending(log["id"], documents.append_record(log, fmts))
+        months = sorted({r["removed_at"][:7] for r in conn.execute("SELECT removed_at FROM thaw_logs WHERE doc_pending = 1")})
+    for ym in months:
+        y, m = int(ym[:4]), int(ym[5:7])
+        with get_conn() as conn:
+            rows = conn.execute("SELECT * FROM thaw_logs WHERE removed_at LIKE ? ORDER BY removed_at, id", (f"{ym}-%",)).fetchall()
+        result = documents.rebuild_month(y, m, [row_to_log(r) for r in rows])
+        if not result["errors"]:
+            with get_conn() as conn:
+                conn.execute("UPDATE thaw_logs SET doc_pending = 0, doc_pending_fmts = NULL WHERE removed_at LIKE ?", (f"{ym}-%",))
 
 
 @app.get("/api/logs/today")
@@ -580,8 +588,16 @@ def read_settings():
     return out
 
 
-@app.put("/api/settings", dependencies=[Depends(require_admin)])
-def write_settings(data: SettingsIn):
+@app.put("/api/settings")
+def write_settings(data: SettingsIn, request: Request, x_admin_pin: Optional[str] = Header(default=None)):
+    with get_conn() as conn:
+        s0 = get_settings(conn)
+    if not s0.get("admin_pin") and s0.get("pin_setup_done") != "1":
+        # első beállítás: csak a PIN megadása engedett
+        if set(data.values) != {"admin_pin"}:
+            raise HTTPException(403, "Előbb állíts be vezetői PIN-t a Beállítások fülön.")
+    else:
+        require_admin(request, x_admin_pin)
     allowed = PUBLIC_SETTING_KEYS | {"admin_pin"}
     vals = dict(data.values)
     clear_pin = vals.pop("admin_pin_clear", "0") == "1"
@@ -609,7 +625,7 @@ def write_settings(data: SettingsIn):
         raise HTTPException(400, "A matricasablon legfeljebb 300 karakter lehet.")
     if "print_mode" in vals and vals["print_mode"] not in ("bluetooth", "usb", "ble_server", "none"):
         raise HTTPException(400, "Érvénytelen nyomtatási mód.")
-    for k in ("label_rotate_180", "label_pad_to_head", "allow_learning_without_pin", "label_watermark", "label_brand_mark"):
+    for k in ("label_rotate_180", "label_pad_to_head", "allow_learning_without_pin", "label_watermark", "label_brand_mark", "ask_qty_on_scan"):
         if k in vals and vals[k] not in ("0", "1"):
             raise HTTPException(400, f"Érvénytelen érték: {k}.")
     with get_conn() as conn:

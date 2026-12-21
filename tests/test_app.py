@@ -124,6 +124,20 @@ def client(tmp_path, monkeypatch):
     from app import main
     main._pin_fails.clear()
     with TestClient(main.app) as c:
+        with db.get_conn() as conn:        # a legtöbb teszt a „PIN már beállítva/eldöntve” állapotból indul
+            conn.execute("UPDATE settings SET value = '1' WHERE key = 'pin_setup_done'")
+        yield c
+
+
+@pytest.fixture()
+def fresh_client(tmp_path, monkeypatch):
+    """Friss adatbázis: a PIN-t még nem állították be."""
+    monkeypatch.setattr(db, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "data" / "fresh.db")
+    monkeypatch.setattr(documents, "BASE_DIR", tmp_path)
+    from app import main
+    main._pin_fails.clear()
+    with TestClient(main.app) as c:
         yield c
 
 
@@ -558,3 +572,58 @@ def test_static_cache_headers_and_version(client, tmp_path, monkeypatch):
     changed = main.compute_version()
     (fake / "a.js").write_text("2")
     assert changed != main.compute_version() != v1
+
+
+def test_pin_required_on_server_for_fresh_db(fresh_client):
+    c = fresh_client
+    assert c.put("/api/products/1", json={"name": "X"}).status_code == 403
+    assert c.put("/api/settings", json={"values": {"print_mode": "none"}}).status_code == 403   # csak a PIN adható meg
+    assert c.get("/api/export-xlsx").status_code == 403
+    assert c.put("/api/settings", json={"values": {"admin_pin": "1234"}}).status_code == 200
+    assert c.put("/api/products/1", json={"name": "X"}, headers={"X-Admin-Pin": "1234"}).status_code == 200
+    assert c.put("/api/products/1", json={"name": "Y"}).status_code == 401
+
+
+def test_ask_qty_on_scan_setting(client):
+    assert client.get("/api/settings").json()["ask_qty_on_scan"] == "0"
+    assert client.put("/api/settings", json={"values": {"ask_qty_on_scan": "x"}}).status_code == 400
+    assert client.put("/api/settings", json={"values": {"ask_qty_on_scan": "1"}}).json()["ask_qty_on_scan"] == "1"
+
+
+def test_failed_print_still_sends_end_print():
+    import asyncio
+    t = _FakeTransport(pages=0)
+    sent = []
+    orig = t.write
+
+    async def spy(data):
+        sent.append(data[2])
+        await orig(data)
+
+    t.write = spy
+    with pytest.raises(printer.PrinterError, match="nem igazolta"):
+        asyncio.run(printer.NiimbotB1(t).print_rows(48, 4, [b"\x00" * 6] * 4, 1, status_timeout=0.2, end_tries=20))
+    assert printer.Cmd.END_PRINT in sent                       # a hiba ellenére lezárta a nyomtatót
+
+
+def test_pending_rows_are_rebuilt_in_order(client, tmp_path, monkeypatch):
+    pid = _prod(client)
+    real = documents._atomic_append
+    state = {"fail": False}
+
+    def flaky(path, fmt, recs, cfg):
+        if state["fail"] and fmt == "xlsx":
+            raise PermissionError("nyitva")
+        return real(path, fmt, recs, cfg)
+
+    monkeypatch.setattr(documents, "_atomic_append", flaky)
+    client.post("/api/thaw", json={"product_id": pid})
+    state["fail"] = True
+    client.post("/api/thaw", json={"product_id": pid})
+    state["fail"] = False
+    client.post("/api/thaw", json={"product_id": pid})            # sikeres írás: a függő sor időrendben pótlódik
+    now = logic.now()
+    ws = load_workbook(tmp_path / "output" / f"haccp_{now.year}_{now.month:02d}.xlsx").worksheets[0]
+    assert [ws[f"A{r}"].value for r in (2, 3, 4)] == [1, 2, 3]
+    with db.get_conn() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM thaw_logs WHERE doc_pending = 1").fetchone()[0] == 0

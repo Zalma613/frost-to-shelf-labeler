@@ -262,11 +262,14 @@ async function handleCode(raw) {
   try {
     const r = await api("/api/parse-barcode", { method: "POST", body: { code: raw } });
     if (r.product) {
-      // beolvasás után megkérdezzük, hány darabot vesz ki (a gyorsgombos út 1 darabbal indul)
-      const pick = await ask({ title: "Mennyit veszel ki?", text: r.product.name, buttons: ["Tovább", "Mégse"],
-        input: { type: "number", inputmode: "numeric", placeholder: "Darab", value: "1", min: 1, max: 99 } });
-      if (pick !== 0) return;
-      const qty = Math.max(1, Math.min(99, Math.floor(Number(askValue)) || 1));
+      // kapcsolható (alapból ki): beolvasás után darabszám-kérdés, egyébként közvetlenül a megerősítő képernyő
+      let qty = 1;
+      if (state.settings.ask_qty_on_scan === "1") {
+        const pick = await ask({ title: "Mennyit veszel ki?", text: r.product.name, buttons: ["Tovább", "Mégse"],
+          input: { type: "number", inputmode: "numeric", placeholder: "Darab", value: "1", min: 1, max: 99 } });
+        if (pick !== 0) return;
+        qty = Math.max(1, Math.min(99, Math.floor(Number(askValue)) || 1));
+      }
       openConfirm(r.product, { barcode: r.code, factoryExpiry: r.factory_expiry, uncertain: r.expiry_uncertain, qty });
     }
     else openLearn(r.code, r.factory_expiry);
@@ -298,15 +301,19 @@ $("#manualForm").addEventListener("submit", (e) => {
 // ---------------------------------------------------------------------------
 // Megerősítés
 // ---------------------------------------------------------------------------
-async function openConfirm(product, { barcode = null, factoryExpiry = null, uncertain = false, qty = 1 } = {}) {
+async function openConfirm(product, { barcode = null, factoryExpiry = null, uncertain = false, qty = 1, nameOverride = null } = {}) {
   if (!product) return;
   let preview;
   try { preview = await api("/api/thaw/preview", { method: "POST", body: { product_id: product.id } }); }
   catch (e) { toast(e.message, "err"); return; }
-  state.confirm = { product: preview.product, preview, qty, expiry0: factoryExpiry || "", done: false, labelLines: preview.label_lines, edited: false, barcode, nameOverride: null };
-  $("#cName").textContent = product.name;
+  state.confirm = { product: preview.product, preview, qty, expiry0: factoryExpiry || "", done: false, uncertain, labelLines: preview.label_lines, edited: false, barcode, nameOverride };
+  $("#cName").textContent = nameOverride || product.name;
   $("#cSeq").textContent = `#${preview.thaw_code}`;
-  $("#cNameInput").value = product.name; $("#cNameInput").classList.add("hidden");
+  $("#cNameInput").value = nameOverride || product.name; $("#cNameInput").classList.toggle("hidden", !nameOverride);
+  if (nameOverride) {   // a szerkesztetlen matricán az átírt név is látszik
+    state.confirm.curName = nameOverride;
+    state.confirm.labelLines = state.confirm.labelLines.map((l, i) => (i === 0 ? l.replace(product.name, nameOverride) : l));
+  }
   $("#cRemoved").textContent = fmtShort(preview.removed_at);
   $("#cThawed").textContent = fmtShort(preview.label_thawed_at || preview.thawed_at);
   $("#cConsume").textContent = fmtShort(preview.label_consume_until || preview.consume_until);
@@ -423,7 +430,7 @@ $("#cSave").addEventListener("click", async () => {
     resetSaveBtn();
     if (e.status === 409 && e.data?.preview) {
       await ask({ title: "Változott az adat", text: e.message, buttons: ["Rendben"], kind: "err" });
-      await openConfirm(c.product, { barcode: c.barcode, factoryExpiry: expiry });   // friss előnézet, a szerkesztés elvész
+      await openConfirm(c.product, { barcode: c.barcode, factoryExpiry: expiry, qty: c.qty, uncertain: c.uncertain, nameOverride: c.nameOverride });   // csak a szerkesztett sorok vesznek el
       return;
     }
     toast(e.message, "err"); return;

@@ -13,6 +13,8 @@ Böngészőből használható alkalmazás a kiolvasztások rögzítésére: vona
 - **Matrica:** bal oldalon a sorszám, a jobb felső sarokban kicsi frost-to-shelf márkajel, a háttérben nagyon halvány róka-vízjel, alatta a fogyaszthatóság, pl. `#4` / kis „Fogyasztható / Consume by” felirat / `2026.12.31. 15:00`. A róka-vízjel és a márkajel a Beállításokban kapcsolható (alapból a márkajel be, a vízjel ki). Cseréje: `static/img/fox.png` felülírása egy átlátszó hátterű fekete logóval.
 - **Napló:** havi `output/haccp_ÉÉÉÉ_HH.docx` és `.xlsx` fájlok, amelyek a sablonból jönnek létre. Lásd: [templates/README.md](templates/README.md).
 - **Pulton lévő tételek:** a főképernyőn a még le nem zárt kiolvasztások, lejárat szerint rendezve (lejárt: piros, 3 órán belül lejáró: sárga). „Elfogyott” / „Kidobva” gombbal zárhatók.
+- **Darabszám-kérdés:** a Beállításokban kapcsolható („Beolvasás után kérdezze meg a darabszámot”, alapból ki). Kikapcsolva a beolvasás közvetlenül a megerősítő képernyőre visz, ahol a léptetővel állítható a darabszám.
+- **Új verzió jelzése:** a szerver a kódja hash-éből verziót számol (`GET /api/version`). Ha frissítés után a nyitott oldal eltérő verziót lát (5 percenként ellenőrzi), „Új verzió érhető el” sáv jelenik meg, koppintásra újratölt. A felület fájljai minden betöltéskor újraellenőrződnek (`no-cache`, ETag).
 - **Egyedi matrica:** csak vezetői PIN-nel nyomtatható, naplózódik, és határidős (dátumos) szöveg nem engedett.
 - **Matrica szerkesztése:** a 2 soros szöveg nyomtatás előtt átírható. Van egyedi matrica mód is, naplózás nélkül.
 - **Halvány logó:** a B1 nem tud szürkét nyomtatni, ezért a halvány hatást ritkított pontminta adja.
@@ -48,7 +50,7 @@ Ezután a tablet Chrome böngészőjében nyisd meg a `http://localhost:8000` c�
 - A szerver alapból a **teljes helyi hálózaton** elérhető (`0.0.0.0`). Aki eléri a gépet, az eléri az alkalmazást is.
 - Ha csak ugyanazon a gépen használod, indítsd így: `python run.py --host 127.0.0.1`.
 - Tableten, másik gépről érve használd a `--https` kapcsolót (lásd lent, `make_cert.py`).
-- **Vezetői PIN:** első indításkor kötelező beállítani (legalább 4 számjegy). A PIN hash-elve tárolódik, 5 hibás próba után az IP-t 60 mp-re zárolja (majd duplázódva, legfeljebb 15 percre). A Beállításokban kikapcsolható.
+- **Vezetői PIN:** első indításkor kötelező beállítani (legalább 4 számjegy), ezt a szerver is érvényesíti: amíg nincs PIN, a vezetői végpontok 403-at adnak, és csak a PIN megadása engedett. A PIN hash-elve tárolódik, 5 hibás próba után az IP-t 60 mp-re zárolja (majd duplázódva, legfeljebb 15 percre). A Beállításokban kikapcsolható.
 - PIN kell: termékek módosítása/törlése, beállítások, havi napló letöltése és újraépítése, egyedi matrica nyomtatása.
 
 ### HTTPS (ha a tablet egy másik gépen futó szervert ér el)

@@ -173,12 +173,14 @@ export class NiimbotBle extends EventTarget {
         } catch { /* nincs státusz – várunk tovább */ }
         await sleep(300);
       }
-      if (page < q) throw new Error(`A nyomtató nem igazolta a nyomtatást (${page}/${q} kész). Van címke, zárva a fedél?`);
+      // hiba esetén is lezárjuk a nyomtatót (END_PRINT), és csak utána dobjuk az eredeti hibát
+      const failure = page < q ? new Error(`A nyomtató nem igazolta a nyomtatást (${page}/${q} kész). Van címke, zárva a fedél?`) : null;
       let ended = false;
-      for (let i = 0; i < 20 && !ended; i++) {
-        try { const r = await this._transceive(Cmd.END_PRINT, [1], 1, 1000); ended = !!r[0]; } catch { /* újra */ }
-        if (!ended) await sleep(200);
+      for (let i = 0; i < (failure ? 3 : 20) && !ended; i++) {
+        try { const r = await this._transceive(Cmd.END_PRINT, [1], 1, failure ? 500 : 1000); ended = !!r[0]; } catch { /* újra */ }
+        if (!ended) await sleep(failure ? 100 : 200);
       }
+      if (failure) throw failure;
       if (!ended) throw new Error("A nyomtatás lezárása nem sikerült. Ellenőrizd a nyomtatót.");
       onProgress(1);
     } finally {
