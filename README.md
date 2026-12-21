@@ -8,10 +8,14 @@ Böngészőből használható alkalmazás a kiolvasztások rögzítésére: vona
 - **Vonalkódok:** EAN-8/13, UPC, ITF, Code 128 és GS1-128. GS1 kódból a gyári lejárat automatikusan kiolvasható (AI 17/15). Kamerával vagy USB/Bluetooth vonalkód-olvasóval is működik.
 - **Ismeretlen vonalkód:** azonnal megjelenik az „Új vonalkód!” űrlap. Mentés után a kiolvasztás folytatódik.
 - **Termékenként saját szabály:** kiolvadási óra, fogyaszthatóság napban és/vagy órában, számítási alap (kiolvadástól vagy kivételtől), gyorsgomb, kötelező gyári lejárat, egyedi matricaszöveg és külön sablon.
-- **Sorszám termékenként:** minden terméknek saját futó száma van (a hotdog gyorsabban fogy, mint a wrap). A következő szám a terméknél állítható, az újrakezdés módja (soha / naponta / havonta) a Beállítások alatt.
-- **Egész órás idők:** a matricán és a Word/Excel naplóban egész órák szerepelnek. Alapból a fogyaszthatóság **lefelé** kerekedik, így a matricán soha nem áll későbbi határidő a valódinál. Átállítható „legközelebbi órára” vagy percre pontosra.
-- **Matrica:** bal oldalon a sorszám, jobb oldalon halványan a logó, alatta a fogyaszthatóság, pl. `#4` / `Fog: 2026.12.31. 15:00`. A róka-logó mindig rákerül, fix halványsággal, nincs hozzá beállítás. Cseréje: `static/img/fox.png` felülírása egy átlátszó hátterű fekete logóval.
+- **Sorszám termékenként:** minden terméknek saját futó száma van (a hotdog gyorsabban fogy, mint a wrap). A következő szám a terméknél állítható, az újrakezdés módja (soha / naponta / havonta) a Beállítások fülön.
+- **Egész órás idők:** a matricán és a Word/Excel naplóban egész órák szerepelnek. A kerekítés csak a **matricára** vonatkozik: a kiolvadás felfelé, a fogyaszthatóság lefelé kerekedik, így a matricán soha nem áll későbbi határidő a valódinál. A napló (Word/Excel, adatbázis) a valódi, percre pontos időt tárolja. Átállítható percre pontosra.
+- **Matrica:** bal oldalon a sorszám, a jobb felső sarokban kicsi frost-to-shelf márkajel, a háttérben nagyon halvány róka-vízjel, alatta a fogyaszthatóság, pl. `#4` / kis „Fogyasztható / Consume by” felirat / `2026.12.31. 15:00`. A róka-vízjel és a márkajel a Beállításokban kapcsolható (alapból a márkajel be, a vízjel ki). Cseréje: `static/img/fox.png` felülírása egy átlátszó hátterű fekete logóval.
 - **Napló:** havi `output/haccp_ÉÉÉÉ_HH.docx` és `.xlsx` fájlok, amelyek a sablonból jönnek létre. Lásd: [templates/README.md](templates/README.md).
+- **Pulton lévő tételek:** a főképernyőn a még le nem zárt kiolvasztások, lejárat szerint rendezve (lejárt: piros, 3 órán belül lejáró: sárga). „Elfogyott” / „Kidobva” gombbal zárhatók.
+- **Darabszám-kérdés:** a Beállításokban kapcsolható („Beolvasás után kérdezze meg a darabszámot”, alapból ki). Kikapcsolva a beolvasás közvetlenül a megerősítő képernyőre visz, ahol a léptetővel állítható a darabszám.
+- **Új verzió jelzése:** a szerver a kódja hash-éből verziót számol (`GET /api/version`). Ha frissítés után a nyitott oldal eltérő verziót lát (5 percenként ellenőrzi), „Új verzió érhető el” sáv jelenik meg, koppintásra újratölt. A felület fájljai minden betöltéskor újraellenőrződnek (`no-cache`, ETag).
+- **Egyedi matrica:** csak vezetői PIN-nel nyomtatható, naplózódik, és határidős (dátumos) szöveg nem engedett.
 - **Matrica szerkesztése:** a 2 soros szöveg nyomtatás előtt átírható. Van egyedi matrica mód is, naplózás nélkül.
 - **Halvány logó:** a B1 nem tud szürkét nyomtatni, ezért a halvány hatást ritkított pontminta adja.
 - **Márka:** a `static/img/brand/` mappában vannak a frost-to-shelf-labeler logók (mark, badge, lockup, wordmark).
@@ -22,10 +26,14 @@ Böngészőből használható alkalmazás a kiolvasztások rögzítésére: vona
 
 Python 3.11 vagy újabb kell.
 
-### Windows
+### Windows (telepítővel, Python nélkül)
+Töltsd le a legfrissebb `FrostToShelf-Setup-x.y.z.exe` fájlt a GitHub **Releases** oldalról, és futtasd. Rendszergazdai jog nem kell. Indítás után a böngésző magától megnyílik a http://localhost:8000 címen. Az adatok (adatbázis, napló, sablonok) a `%LOCALAPPDATA%\FrostToShelf` mappában vannak, és frissítéskor megmaradnak.
+Új kiadás készítése: `git tag v1.0.0 && git push origin v1.0.0`. A GitHub Actions megépíti a telepítőt, és kiadásként csatolja.
+
+### Windows (Pythonnal)
 1. Telepítsd a Pythont a [python.org](https://www.python.org/downloads/) oldalról, és pipáld be az „Add to PATH” opciót.
 2. Kattints duplán a `start_windows.bat` fájlra. Első indításkor magától telepíti a szükséges csomagokat.
-3. Nyisd meg a böngészőben: http://localhost:8000
+3. Nyisd meg a böngészőben: https://localhost:8000 (az első alkalommal figyelmeztet: Speciális → Tovább)
 
 ### Linux / Raspberry Pi
 ```sh
@@ -39,18 +47,37 @@ pkg install python python-pillow python-lxml rust
 pip install -r requirements.txt
 python run.py
 ```
-Ezután a tablet Chrome böngészőjében nyisd meg a `http://localhost:8000` címet. Localhoston a kamera és a Web Bluetooth HTTPS nélkül is működik.
+Ezután a tablet Chrome böngészőjében nyisd meg a `https://localhost:8000` címet (első alkalommal: Speciális → Tovább). Ha csak a tableten használod, `python run.py --host 127.0.0.1` sima HTTP-n indul, ott a kamera és a Web Bluetooth localhoston HTTPS nélkül is működik.
 > Megjegyzés: Termuxon a `pydantic-core` és a `cryptography` fordítása hosszú lehet. Ha gond van vele, egy kis Windows/Linux gép egyszerűbb és stabilabb megoldás.
 
-### HTTPS (ha a tablet egy másik gépen futó szervert ér el)
-A kamera és a Web Bluetooth csak HTTPS-en vagy `localhost` címen működik.
-```sh
-python make_cert.py          # önaláírt tanúsítvány a gép IP-címeire
-python run.py --https
-```
-Az első megnyitáskor a böngésző figyelmeztet. A „Speciális → Tovább” gombbal mehetsz tovább.
+### Hálózat és biztonság
+- A szerver alapból a **teljes helyi hálózaton** elérhető (`0.0.0.0`). Aki eléri a gépet, az eléri az alkalmazást is.
+- Ha csak ugyanazon a gépen használod, indítsd így: `python run.py --host 127.0.0.1`.
+- Tableten, telefonon, másik gépről érve HTTPS kell (alapból az, lásd lent).
+- **Vezetői PIN:** első indításkor kötelező beállítani (legalább 4 számjegy), ezt a szerver is érvényesíti: amíg nincs PIN, a vezetői végpontok 403-at adnak, és csak a PIN megadása engedett. A PIN hash-elve tárolódik, 5 hibás próba után az IP-t 60 mp-re zárolja (majd duplázódva, legfeljebb 15 percre). A Beállításokban kikapcsolható.
+- PIN kell: termékek módosítása/törlése, beállítások, havi napló letöltése és újraépítése, egyedi matrica nyomtatása.
 
-## Nyomtatás (Admin → Beállítások → Nyomtatási mód)
+### HTTPS (alapértelmezett)
+A kamera és a Web Bluetooth telefonon csak HTTPS-en vagy `localhost` címen működik, ezért a `python run.py` **alapból HTTPS-en indul**, és az önaláírt tanúsítványt magától létrehozza a `certs/` mappában (a gép mostani IP-címeire). Ha a gép új IP-címet kap, a következő indításkor újragenerálja. Kézzel: `python make_cert.py`. Sima HTTP: `python run.py --http`; ha a szervert csak ezen a gépen használod (`--host 127.0.0.1`), HTTP az alap.
+
+**Egyszeri lépés telefononként:** az első megnyitáskor a böngésző figyelmeztet (önaláírt tanúsítvány), koppints a **Speciális → Tovább a (cím) oldalra** gombra. A kamera és a Bluetooth ezután működik. Ha a figyelmeztetést véglegesen el akarod tüntetni, a Beállítások → „Megnyitás telefonon” alatt letöltheted a tanúsítványt (`/api/cert`), és telepítheted: Android: Beállítások → Biztonság → Titkosítás és hitelesítő adatok → Tanúsítvány telepítése → CA-tanúsítvány; iPhone: megnyitás után Beállítások → Letöltött profil → Telepítés, majd Beállítások → Általános → Névjegy → Tanúsítványbizalmi beállítások → bekapcsolás. Csak a nyilvános tanúsítvány tölthető le, a kulcs nem.
+
+## Megnyitás telefonról (QR)
+
+A Beállítások alján a „Megnyitás telefonon” kártya a szerver helyi hálózati címét mutatja QR-kódként. A telefon kamerájával beolvasva megnyílik az app (ugyanazon a Wi-Fi-n). A kód a böngészőben készül, internet nem kell hozzá; a QR-könyvtár a `static/vendor/` mappában van (MIT). Ha több hálózati kártya van, a kód az elsőt kódolja, a többi címet szövegként is kiírja.
+
+## Frissítés
+
+Új verzió telepítése után a felület magától jelzi a változást („Új verzió érhető el” sáv). **Ennél a frissítésnél egyszer** viszont minden tableten és telefonon kényszerített újratöltés kell, mert a régi verzió még a `no-cache` fejléc nélkül került a böngésző gyorsítótárába, és az ilyen gépeken a régi JS fut (a frissítési sáv sem jelenik meg):
+
+- **Android Chrome:** menü → Beállítások → Adatvédelem és biztonság → Böngészési adatok törlése → csak a „Gyorsítótárazott képek és fájlok” → Törlés.
+- **Asztali gép:** Ctrl+Shift+R.
+
+Ezután a további frissítéseket a felület jelzi.
+
+## Nyomtatás (Beállítások → Nyomtatás)
+
+**A4 matricalap (csak teszthez, amíg nincs címkenyomtató):** a „Csatlakozás módja” legyen „A4 matricalap”, és add meg az oszlopok és sorok számát (alap: 3×8). A mentés a böngésző nyomtatási ablakát nyitja meg, a matricák rácsban, A4-es lapon vannak (a nyomtatási ablakban a „Méretezés: 100%” / „Margó: nincs” legyen). A program megjegyzi a következő szabad helyet, így részben használt lapot is újra be lehet tenni; a Beállításokban az „Új lap” gomb újrakezdi az elsőtől. A hely böngészőnként tárolódik.
 
 | Mód | Mikor használd |
 | --- | --- |

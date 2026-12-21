@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import shutil
 import threading
 from datetime import date, datetime
@@ -16,9 +17,9 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import column_index_from_string, get_column_letter
 
-from .db import BASE_DIR
+from .db import BASE_DIR, RESOURCE_DIR
 
-CONFIG_PATH = BASE_DIR / "config.json"
+CONFIG_PATH = BASE_DIR / "config.json" if (BASE_DIR / "config.json").exists() else RESOURCE_DIR / "config.json"
 _lock = threading.RLock()
 
 COLUMN_TITLES = {
@@ -274,26 +275,39 @@ def _group(records: list[dict], cfg: dict) -> dict[tuple[str, int, int], list[di
     return groups
 
 
-def _write(records: list[dict], cfg: dict) -> dict:
-    written, errors = [], []
+def _atomic_append(path: Path, fmt: str, recs: list[dict], cfg: dict) -> None:
+    """Ideiglenes másolatba ír, majd os.replace-szel cseréli: félbeszakadt mentés sem rongálja a naplót."""
+    tmp = path.with_suffix(".tmp" + path.suffix)
+    try:
+        shutil.copyfile(path, tmp)
+        (_append_docx if fmt == "docx" else _append_xlsx)(tmp, recs, cfg)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _write(records: list[dict], cfg: dict, formats: list[str] | None = None) -> dict:
+    written, errors, failed = [], [], []
     for (stem, year, month), recs in _group(records, cfg).items():
-        for fmt in cfg["formats"]:
+        for fmt in (formats or cfg["formats"]):
             path = output_path(stem, fmt, year, month, cfg)
             try:
                 path = ensure_month_file(stem, fmt, year, month, cfg)
-                (_append_docx if fmt == "docx" else _append_xlsx)(path, recs, cfg)
+                _atomic_append(path, fmt, recs, cfg)
                 written.append(path.name)
             except PermissionError:
+                failed.append(fmt)
                 errors.append(f"{path.name}: a fájl nyitva van (pl. Wordben/Excelben). "
                               "Zárd be, majd a Napló fülön nyomd meg a „Havi napló újraépítése” gombot.")
             except Exception as exc:  # noqa: BLE001 – a kiolvasztás mentése ettől még sikeres
+                failed.append(fmt)
                 errors.append(f"{path.name}: {exc}")
-    return {"written": written, "errors": errors}
+    return {"written": written, "errors": errors, "failed_formats": sorted(set(failed))}
 
 
-def append_record(rec: dict) -> dict:
+def append_record(rec: dict, formats: list[str] | None = None) -> dict:
     with _lock:
-        return _write([rec], load_config())
+        return _write([rec], load_config(), formats)
 
 
 def rebuild_month(year: int, month: int, records: list[dict]) -> dict:

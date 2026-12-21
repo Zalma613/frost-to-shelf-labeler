@@ -4,7 +4,8 @@
 //   +-----------+-------+
 //   |    #4     | (róka)|
 //   +-----------+-------+
-//   |  Fog: 2026.12.31. 15:00 |
+//   | Fogyasztható / Consume by |
+//   |   2026.12.31. 15:00       |
 //   +-------------------+
 // A logó halvány pontmintával (Bayer dithering) készül, mert a hőnyomtató
 // szürkét nem tud – a halványság a pontok sűrűsége (fix, nincs rá beállítás).
@@ -22,15 +23,20 @@ const BAYER8 = [
 
 // A logó mindig rákerül a matricára: halványan, de felismerhetően.
 const LOGO_URL = "/static/img/fox.png";
-const LOGO_STRENGTH = 0.45;   // a fekete részek ennyi %-a lesz pont → halvány, de kivehető
-const LOGO_SIZE = 0.96;       // a felső sáv magasságának ennyi része
+// A róka háttér-vízjel (kapcsolható, alapból ki), a márkajel kicsiben a jobb felső sarokban (kapcsolható).
+const LOGO_STRENGTH = 0.16;   // a fekete részek ennyi %-a lesz pont → halvány vízjel
+const BRAND_URL = "/static/img/brand/logo-mark-positive.svg";
+const BRAND_MM = 7;           // a sarokban lévő márkajel mérete
 
-let logoImg = null;
+let logoImg = null, brandImg = null;
 
 export async function loadLogo() {
   const img = new Image();
   img.src = LOGO_URL;
   try { await img.decode(); logoImg = img; } catch { logoImg = null; }
+  const b = new Image();
+  b.src = BRAND_URL;
+  try { await b.decode(); brandImg = b; } catch { brandImg = null; }
 }
 
 export function labelSizePx(s) {
@@ -72,6 +78,7 @@ function drawDitheredLogo(ctx, box, strength) {
       const i = (y * lw + x) * 4;
       const darkness = 1 - (0.299 * src[i] + 0.587 * src[i + 1] + 0.114 * src[i + 2]) / 255;
       const px = ox + x, py = oy + y;
+      if (px < 0 || py < 0 || px >= W || py >= ctx.canvas.height) continue;
       if (darkness * strength > (BAYER8[py % 8][px % 8] + 0.5) / 64) {
         const j = (py * W + px) * 4;
         d[j] = d[j + 1] = d[j + 2] = 0;
@@ -81,12 +88,36 @@ function drawDitheredLogo(ctx, box, strength) {
   ctx.putImageData(out, 0, 0);
 }
 
-function drawLine(ctx, text, box, weight) {
-  const size = fitFont(ctx, text, box.w, box.h, weight);
+const MIN_FONT = 14;   // ennél kisebb betű nyomtatva már nem olvasható: inkább vágjuk a szöveget „…”-ra
+
+function drawLine(ctx, text, box, weight, clearUnder = false) {
+  let size = Math.max(fitFont(ctx, text, box.w, box.h, weight), MIN_FONT);
   ctx.font = `${weight} ${size}px ${FONT}`;
+  if (ctx.measureText(text).width > box.w) {
+    while (text.length > 1 && ctx.measureText(text + "…").width > box.w) text = text.slice(0, -1);
+    text = text.trimEnd() + "…";
+  }
+  const tw = ctx.measureText(text).width;
+  const cx = box.x + box.w / 2, cy = box.y + box.h / 2;
+  if (clearUnder) {   // a vízjel pontjai a szöveg körül törlődnek (+2 px), hogy a szöveg tisztán olvasható maradjon
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(Math.floor(cx - tw / 2 - 2), Math.floor(cy - size * 0.55 - 2), Math.ceil(tw + 4), Math.ceil(size * 1.1 + 4));
+  }
   ctx.fillStyle = "#000";
   ctx.textAlign = "center"; ctx.textBaseline = "middle";
-  ctx.fillText(text, box.x + box.w / 2, box.y + box.h / 2);
+  ctx.fillText(text, cx, cy);
+}
+
+function drawBrand(ctx, w, m) {
+  const bs = Math.round(BRAND_MM * DPMM);
+  // 4× felbontásban rajzoljuk, majd lekicsinyítjük: így a részletek (vonalkód, hópehely) megmaradnak
+  const big = document.createElement("canvas"); big.width = big.height = bs * 4;
+  const bctx = big.getContext("2d");
+  bctx.fillStyle = "#fff"; bctx.fillRect(0, 0, big.width, big.height);
+  bctx.drawImage(brandImg, 0, 0, big.width, big.height);
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(big, w - m - bs, m - 2, bs, bs);
+  return bs;
 }
 
 /** Kirajzolja a matricát. lines: 1–4 sor; az első sor a sorszám. */
@@ -99,28 +130,31 @@ export function renderLabel(canvas, lines, s) {
   const txt = (lines || []).map((l) => String(l ?? "").trim()).filter(Boolean).slice(0, 4);
   const m = Math.round(Math.min(w, h) * 0.06) + 2;          // margó
   const inner = { x: m, y: m, w: w - 2 * m, h: h - 2 * m };
-  const withLogo = !!logoImg;
+  const withLogo = !!logoImg && s.label_watermark === "1";                       // vízjel: alapból kikapcsolva
+  const withBrand = !!brandImg && s.label_brand_mark !== "0" && w >= 40 * DPMM && h >= 20 * DPMM;
 
-  if (txt.length || withLogo) {
+  if (txt.length) {
     const rest = txt.slice(1);
-    // felső sáv (sorszám + logó) és alsó sorok aránya
+    // felső sáv (sorszám + név) és alsó sorok aránya
     const topH = rest.length ? Math.round(inner.h * (rest.length === 1 ? 0.58 : 0.5)) : inner.h;
     const top = { x: inner.x, y: inner.y, w: inner.w, h: topH };
 
-    if (withLogo) {
-      const logoH = topH * LOGO_SIZE;
-      const logoW = Math.min(logoH * (logoImg.width / logoImg.height), inner.w * 0.42);
-      const gap = Math.round(m * 0.8);
-      const logoBox = { x: top.x + top.w - logoW, y: top.y + (topH - logoH) / 2, w: logoW, h: logoH };
-      drawDitheredLogo(ctx, logoBox, LOGO_STRENGTH);
-      top.w -= logoW + gap;
-    }
-    if (txt[0]) drawLine(ctx, txt[0], { ...top, h: top.h * 0.95 }, 800);
+    if (withLogo) drawDitheredLogo(ctx, { x: -w * 0.05, y: -h * 0.2, w: w * 1.1, h: h * 1.4 }, LOGO_STRENGTH);
+    if (withBrand) top.w -= Math.round(BRAND_MM * DPMM) + Math.round(m * 0.8);
+    drawLine(ctx, txt[0], { ...top, h: top.h * 0.95 }, 800, withLogo);
 
     if (rest.length) {
-      const rowH = (inner.h - topH) / rest.length;
-      rest.forEach((t, i) => drawLine(ctx, t, { x: inner.x, y: inner.y + topH + i * rowH, w: inner.w, h: rowH * 0.9 }, 700));
+      // a „Consume by” feliratú sor kicsi, a többi teljes magasságú
+      const wts = rest.map((t) => (/consume by/i.test(t) ? 0.45 : 1));
+      const total = wts.reduce((a, b) => a + b, 0), avail = inner.h - topH;
+      let y = inner.y + topH;
+      rest.forEach((t, i) => {
+        const rowH = avail * wts[i] / total;
+        drawLine(ctx, t, { x: inner.x, y, w: inner.w, h: rowH * 0.9 }, wts[i] < 1 ? 600 : 700, withLogo);
+        y += rowH;
+      });
     }
+    if (withBrand) drawBrand(ctx, w, m);
   }
 
   if (s.label_rotate_180 === "1") {

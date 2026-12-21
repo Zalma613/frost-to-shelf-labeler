@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 from docx import Document
@@ -35,18 +35,25 @@ def test_dst_uses_real_hours():
     assert (t.hour, t.minute) == (10, 0)
 
 
-def test_round_times():
-    r = datetime(2026, 12, 21, 9, 40, tzinfo=TZ)        # kivétel 9:40
-    t = datetime(2026, 12, 21, 17, 40, tzinfo=TZ)
-    c = datetime(2026, 12, 31, 17, 40, tzinfo=TZ)
-    rr, tt, cc = logic.round_times(r, t, c, "safe")
-    assert (rr.hour, tt.hour, cc.hour) == (10, 18, 17)   # fogyasztható LEFELÉ: sosem később a valódinál
-    rr, tt, cc = logic.round_times(r, t, c, "nearest")
-    assert (rr.hour, tt.hour, cc.hour) == (10, 18, 18)
-    assert logic.round_times(r, t, c, "minute") == (r, t, c)
-    exact = datetime(2026, 12, 21, 18, 0, tzinfo=TZ)
-    assert logic.round_hour(exact, "ceil") == exact
-    assert logic.round_hour(datetime(2026, 12, 31, 23, 45, tzinfo=TZ), "nearest") == datetime(2027, 1, 1, 0, 0, tzinfo=TZ)
+def test_label_times_guarantee():
+    for minute in range(0, 60):
+        thawed = datetime(2026, 12, 21, 17, minute, tzinfo=TZ)
+        consume = datetime(2026, 12, 31, 17, (minute * 7) % 60, tzinfo=TZ)
+        lt, lc = logic.label_times(thawed, consume, "safe")
+        assert lc <= consume and lt >= thawed
+        assert lt.minute == 0 and lc.minute == 0
+        assert logic.label_times(thawed, consume, "minute") == (thawed, consume)
+
+
+def test_label_times_dst_day():
+    # 2026.10.25. 03:00 -> 02:00 (óraátállítás ősszel): a garancia ilyenkor is teljesül
+    start = datetime(2026, 10, 25, 0, 40, tzinfo=TZ)
+    for hours in range(0, 6):
+        c = logic.add_real_time(start, timedelta(hours=hours, minutes=25))
+        t = logic.add_real_time(start, timedelta(hours=hours, minutes=5))
+        lt, lc = logic.label_times(t, c, "safe")
+        utc = timezone.utc  # azonos tzinfo esetén a Python falióra szerint hasonlítana
+        assert lc.astimezone(utc) <= c.astimezone(utc) and lt.astimezone(utc) >= t.astimezone(utc)
 
 
 def test_next_seq():
@@ -85,7 +92,7 @@ def test_find_product_gtin_matches_ean13():
 
 def test_label_lines():
     rec = {"thaw_code": "4", "consume_until": "2026-12-31T15:20:00+01:00", "product_name": "Wrap"}
-    assert logic.build_label_lines(rec, None) == ["#4", "Fog: 2026.12.31. 15:20"]
+    assert logic.build_label_lines(rec, None) == ["#4 Wrap", "Fogyasztható / Consume by", "2026.12.31. 15:20"]
     assert logic.build_label_lines(rec, "{nev} | #{kod} | {ismeretlen}") == ["Wrap", "#4", "{ismeretlen}"]
 
 
@@ -115,6 +122,21 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "data" / "t.db")
     monkeypatch.setattr(documents, "BASE_DIR", tmp_path)
     from app import main
+    main._pin_fails.clear()
+    with TestClient(main.app) as c:
+        with db.get_conn() as conn:        # a legtöbb teszt a „PIN már beállítva/eldöntve” állapotból indul
+            conn.execute("UPDATE settings SET value = '1' WHERE key = 'pin_setup_done'")
+        yield c
+
+
+@pytest.fixture()
+def fresh_client(tmp_path, monkeypatch):
+    """Friss adatbázis: a PIN-t még nem állították be."""
+    monkeypatch.setattr(db, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "data" / "fresh.db")
+    monkeypatch.setattr(documents, "BASE_DIR", tmp_path)
+    from app import main
+    main._pin_fails.clear()
     with TestClient(main.app) as c:
         yield c
 
@@ -134,22 +156,23 @@ def test_full_flow(client, tmp_path):
     assert client.post("/api/parse-barcode", json={"code": "111"}).json()["product"] is None
 
     # a sorszámot a vezető a jelenlegi papíros számozás folytatásaként 4-re állítja (csak ennél a terméknél)
-    body = {**r.json(), "seq_next": 4}
+    body = {**r.json(), "seq_next": 4, "seq_next_expected": 1}
     assert client.put(f"/api/products/{pid}", json=body).json()["seq_next"] == 4
 
     prev = client.post("/api/thaw/preview", json={"product_id": pid}).json()
     assert prev["thaw_code"] == "4"
-    assert prev["label_lines"][0] == "#4" and prev["label_lines"][1].startswith("Fog: ")
-    # közben valaki más kiolvaszt -> a megerősítő kártyán szerkesztett „#4” „#5”-re javul,
-    # de a dátumban lévő 4-esek nem változnak
+    assert prev["label_lines"][0] == "#4 Csirkés wrap" and prev["label_lines"][2][:4] == "2026"
+    # közben valaki más kiolvaszt, így a következő kód 5
     t0 = client.post("/api/thaw", json={"product_id": pid}).json()
+    fog = prev["fog"]
     t1 = client.post("/api/thaw", json={"product_id": pid, "factory_expiry": "2027-01-15", "quantity": 2,
-                                        "label_lines": ["#4", "Fog: 2027.04.14. 14:44"],
-                                        "preview_code": "4"}).json()
+                                        "label_lines": ["#5 Csirkés wrap", "Fogyasztható / Consume by", fog],
+                                        "preview_code": "5", "preview_fog": fog}).json()
     t2 = client.post("/api/thaw", json={"product_id": pid}).json()
     assert t1["documents"]["errors"] == []
     assert [t0["log"]["thaw_code"], t1["log"]["thaw_code"], t2["log"]["thaw_code"]] == ["4", "5", "6"]
-    assert t1["label_lines"] == ["#5", "Fog: 2027.04.14. 14:44"]
+    assert t1["label_lines"] == ["#5 Csirkés wrap", "Fogyasztható / Consume by", fog]
+    assert t1["log"]["label_edited"] == 0
     assert len(client.get("/api/logs/today").json()) == 3
     products = {p["id"]: p for p in client.get("/api/products").json()}
     assert products[pid]["seq_next"] == 7
@@ -157,9 +180,10 @@ def test_full_flow(client, tmp_path):
     other = next(p for p in products.values() if p["id"] != pid)
     assert other["seq_next"] == 1
     assert client.post("/api/thaw", json={"product_id": other["id"]}).json()["log"]["thaw_code"] == "1"
-    # egész órás idők (alapértelmezett „safe” kerekítés)
-    for key in ("removed_at", "thawed_at", "consume_until"):
+    # a matricán egész órás idők, a naplóban a valódi (nem kerekített) idők
+    for key in ("label_thawed_at", "label_consume_until"):
         assert datetime.fromisoformat(t1["log"][key]).minute == 0
+    assert datetime.fromisoformat(t1["log"]["consume_until"]) >= datetime.fromisoformat(t1["log"]["label_consume_until"])
 
     now = logic.now()
     xlsx = tmp_path / "output" / f"haccp_{now.year}_{now.month:02d}.xlsx"
@@ -187,3 +211,542 @@ def test_admin_pin(client):
 def test_require_factory_expiry(client):
     pid = client.post("/api/products", json={"name": "Süti", "require_factory_expiry": True}).json()["id"]
     assert client.post("/api/thaw", json={"product_id": pid}).status_code == 400
+
+
+def test_global_label_template(client):
+    client.put("/api/settings", json={"values": {"label_template": "#{kod}\n{nev}\n{fog}"}})
+    pid = client.get("/api/products").json()[0]["id"]
+    prev = client.post("/api/thaw/preview", json={"product_id": pid}).json()
+    assert len(prev["label_lines"]) == 3 and prev["label_lines"][1] == client.get("/api/products").json()[0]["name"]
+    client.put("/api/settings", json={"values": {"label_template": ""}})
+
+
+def test_settings_validation(client):
+    r = client.put("/api/settings", json={"values": {"print_density": "9"}})
+    assert r.status_code == 400
+    r = client.put("/api/settings", json={"values": {"label_width_mm": "abc"}})
+    assert r.status_code == 400
+    r = client.put("/api/settings", json={"values": {"print_mode": "fax"}})
+    assert r.status_code == 400
+    r = client.put("/api/settings", json={"values": {"print_density": "4", "label_width_mm": "40"}})
+    assert r.status_code == 200 and r.json()["print_density"] == "4"
+
+
+def test_nearest_rounding_removed(client):
+    assert client.put("/api/settings", json={"values": {"time_rounding": "nearest"}}).status_code == 400
+
+
+def test_real_times_in_log_label_rounded(client, monkeypatch):
+    monkeypatch.setattr(logic, "now", lambda: datetime(2026, 12, 21, 7, 40, tzinfo=TZ))
+    pid = next(p["id"] for p in client.get("/api/products").json() if p["name"] == "Hotdog kifli")
+    log = client.post("/api/thaw", json={"product_id": pid}).json()
+    l = log["log"]
+    assert datetime.fromisoformat(l["removed_at"]).strftime("%H:%M") == "07:40"
+    assert datetime.fromisoformat(l["thawed_at"]).strftime("%H:%M") == "15:40"
+    assert datetime.fromisoformat(l["label_consume_until"]) <= datetime.fromisoformat(l["consume_until"])
+    assert "2026.12.31. 15:00" in log["label_lines"][-1]
+
+
+def test_old_db_migration(tmp_path, monkeypatch):
+    import sqlite3
+    monkeypatch.setattr(db, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "old.db")
+    c = sqlite3.connect(tmp_path / "old.db")
+    c.executescript(db.SCHEMA)
+    c.execute("INSERT INTO thaw_logs(thaw_code, product_name_snapshot, removed_at, thawed_at, consume_until)"
+              " VALUES ('1','Régi','2026-01-01T08:00:00+01:00','2026-01-01T16:00:00+01:00','2026-01-11T16:00:00+01:00')")
+    c.execute("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT)")
+    c.execute("INSERT INTO settings VALUES ('time_rounding','nearest')")
+    c.commit(); c.close()
+    db.init_db()
+    with db.get_conn() as conn:
+        row = dict(conn.execute("SELECT * FROM thaw_logs").fetchone())
+        assert row["status"] == "open" and row["label_edited"] == 0 and row["product_name_snapshot"] == "Régi"
+        assert db.get_settings(conn)["time_rounding"] == "safe"
+
+
+def test_product_edit_keeps_sequence(client):
+    pid = next(p["id"] for p in client.get("/api/products").json() if p["name"] == "Wrap")
+    form = {k: v for k, v in client.get("/api/products").json()[2].items() if k in
+            ("name", "category", "thaw_hours", "shelf_life_days", "shelf_life_hours", "shelf_life_base")}
+    for _ in range(3):
+        client.post("/api/thaw", json={"product_id": pid})
+    # szerkesztés a régi (nem módosított) sorszám nélkül: a számláló marad
+    assert client.put(f"/api/products/{pid}", json=form).json()["seq_next"] == 4
+    # szerkesztő régi állapotból: 409
+    r = client.put(f"/api/products/{pid}", json={**form, "seq_next": 10, "seq_next_expected": 1})
+    assert r.status_code == 409 and "#4" in r.json()["detail"]
+    # várt érték nélkül sem módosítható
+    assert client.put(f"/api/products/{pid}", json={**form, "seq_next": 10}).status_code == 409
+    assert client.put(f"/api/products/{pid}", json={**form, "seq_next": 10, "seq_next_expected": 4}).json()["seq_next"] == 10
+
+
+def _prod(client, name="Hotdog kifli"):
+    return next(p["id"] for p in client.get("/api/products").json() if p["name"] == name)
+
+
+def test_edited_label_cannot_change_deadline(client):
+    pid = _prod(client)
+    prev = client.post("/api/thaw/preview", json={"product_id": pid}).json()
+    bad = client.post("/api/thaw", json={"product_id": pid, "preview_code": prev["thaw_code"], "preview_fog": prev["fog"],
+                                         "label_lines": ["#1", "Fogyasztható", "2099.01.01. 00:00"]})
+    assert bad.status_code == 400 and "nem módosítható" in bad.json()["detail"]
+    ok = client.post("/api/thaw", json={"product_id": pid, "preview_code": prev["thaw_code"], "preview_fog": prev["fog"],
+                                        "label_lines": ["#1 Saját név", "Lejár", prev["fog"]]})
+    assert ok.status_code == 201 and ok.json()["log"]["label_edited"] == 1
+    # a sikertelen próba nem emelte a sorszámot
+    assert ok.json()["log"]["thaw_code"] == "1"
+
+
+def test_edited_label_gyari_locked(client):
+    pid = _prod(client)
+    client.put("/api/settings", json={"values": {"label_template": "#{kod}\n{fog}\n{gyari}"}})
+    prev = client.post("/api/thaw/preview", json={"product_id": pid}).json()
+    r = client.post("/api/thaw", json={"product_id": pid, "factory_expiry": "2027-01-15", "preview_fog": prev["fog"],
+                                       "label_lines": ["#1", prev["fog"], "2030.01.01."]})
+    assert r.status_code == 400
+
+
+def test_stale_preview_returns_409(client):
+    pid = _prod(client)
+    client.put("/api/settings", json={"values": {"label_template": "Kód {kod}\n{fog}"}})
+    prev = client.post("/api/thaw/preview", json={"product_id": pid}).json()
+    client.post("/api/thaw", json={"product_id": pid})            # közben valaki más kiolvaszt
+    r = client.post("/api/thaw", json={"product_id": pid, "preview_code": prev["thaw_code"], "preview_fog": prev["fog"],
+                                       "label_lines": ["Kód 1 (szerk.)", prev["fog"]]})
+    assert r.status_code == 409 and r.json()["preview"]["thaw_code"] == "2"
+    # szerkesztés nélkül a végleges kód kerül a matricára
+    r = client.post("/api/thaw", json={"product_id": pid})
+    assert r.status_code == 201 and r.json()["label_lines"][0] == f"Kód {r.json()['log']['thaw_code']}"
+
+
+def test_default_template_has_product_name():
+    rec = {"thaw_code": "4", "consume_until": "2026-12-31T15:20:00+01:00", "product_name": "Virsli / Hotdog"}
+    assert logic.build_label_lines(rec, None)[0] == "#4 Virsli / Hotdog"
+
+
+def test_label_toggles_settings(client):
+    s = client.get("/api/settings").json()
+    assert s["label_watermark"] == "0" and s["label_brand_mark"] == "1"
+    assert client.put("/api/settings", json={"values": {"label_watermark": "2"}}).status_code == 400
+    assert client.put("/api/settings", json={"values": {"label_watermark": "1"}}).json()["label_watermark"] == "1"
+
+
+def test_active_list_and_close(client):
+    pid = _prod(client)
+    ids = [client.post("/api/thaw", json={"product_id": pid}).json()["log"]["id"] for _ in range(2)]
+    # az egyik tétel tegnapi, a másiknál lejárt a határidő
+    old = (logic.now() - timedelta(days=9)).isoformat()
+    soon = (logic.now() + timedelta(hours=2)).isoformat()
+    with db.get_conn() as conn:
+        conn.execute("UPDATE thaw_logs SET removed_at=?, label_consume_until=?, consume_until=? WHERE id=?", (old, soon, soon, ids[0]))
+    act = client.get("/api/logs/active").json()
+    assert [l["id"] for l in act][0] == ids[0] and len(act) == 2        # a tegnapi tétel is látszik, határidő szerint rendezve
+    r = client.post(f"/api/logs/{ids[0]}/close", json={"status": "discarded"}).json()
+    assert r["status"] == "discarded" and r["closed_at"]
+    assert [l["id"] for l in client.get("/api/logs/active").json()] == [ids[1]]
+    assert client.post(f"/api/logs/{ids[0]}/close", json={"status": "used"}).status_code == 409
+    assert client.post(f"/api/logs/{ids[1]}/close", json={"status": "bad"}).status_code == 422
+
+
+def test_custom_print_logged_and_protected(client):
+    client.put("/api/settings", json={"values": {"admin_pin": "1234"}})
+    body = {"lines": ["Allergén: tej", "Nyitva: ma"], "quantity": 2}
+    assert client.post("/api/custom-print", json=body).status_code == 401
+    h = {"X-Admin-Pin": "1234"}
+    assert client.post("/api/custom-print", json={"lines": ["Fogyasztható", "2099.01.01. 00:00"]}, headers=h).status_code == 400
+    assert client.post("/api/custom-print", json={"lines": ["x" * 41]}, headers=h).status_code == 422
+    r = client.post("/api/custom-print", json=body, headers=h)
+    assert r.status_code == 200
+    with db.get_conn() as conn:
+        row = conn.execute("SELECT * FROM custom_prints").fetchone()
+    assert row["lines"] == "Allergén: tej\nNyitva: ma" and row["quantity"] == 2
+    assert client.get("/api/custom-prints").json()[0]["lines"] == ["Allergén: tej", "Nyitva: ma"]
+
+
+def test_gs1_without_fnc1_keeps_expiry():
+    g = "0105995327000015"
+    a = logic.analyze_barcode(g + "10ABC123" + "17271231")             # kézi olvasó, GS nélkül
+    assert a["factory_expiry"] == date(2027, 12, 31) and a["ais"]["10"] == "ABC123" and a["expiry_uncertain"] is True
+    b = logic.analyze_barcode(g + "10ABC123" + "\x1d" + "17271231")     # rendes FNC1-gyel
+    assert b["factory_expiry"] == date(2027, 12, 31) and b["expiry_uncertain"] is False
+    c = logic.analyze_barcode(g + "10ABC123")                           # lejárat nélküli GS1 kód
+    assert c["factory_expiry"] is None and c["expiry_uncertain"] is True
+    assert logic.analyze_barcode("5998765432103")["expiry_uncertain"] is False
+
+
+# ---------------------------------------------------------------- nyomtató igazolás
+
+class _FakeTransport:
+    """Ál-nyomtató: minden parancsra válaszol, de a nyomtatási státusz mindig 0 oldalt mutat."""
+    packet_delay = 0.0
+
+    def __init__(self, pages=0):
+        self.out, self.pages = [], pages
+
+    async def write(self, data):
+        cmd = data[2]
+        if cmd == printer.Cmd.IMAGE_ROW:
+            return
+        if cmd == printer.Cmd.GET_PRINT_STATUS:
+            self.out.append(printer.build_packet((cmd + 16) & 0xFF, bytes([0, self.pages, 0, 0])))
+        elif cmd in (printer.Cmd.SET_LABEL_DENSITY, printer.Cmd.SET_LABEL_TYPE):
+            self.out.append(printer.build_packet((cmd + 16) & 0xFF, b"\x01"))
+        else:
+            self.out.append(printer.build_packet((cmd + 1) & 0xFF, b"\x01"))
+
+    async def read(self, timeout):
+        import asyncio
+        if self.out:
+            return self.out.pop(0)
+        await asyncio.sleep(min(timeout, 0.01))
+        return b""
+
+
+def test_print_without_confirmation_raises():
+    import asyncio
+    rows = [b"\x00" * 6] * 4
+    with pytest.raises(printer.PrinterError, match="nem igazolta"):
+        asyncio.run(printer.NiimbotB1(_FakeTransport(pages=0)).print_rows(48, 4, rows, 1, status_timeout=0.2, end_tries=2))
+    # igazolt nyomtatás hibátlan
+    asyncio.run(printer.NiimbotB1(_FakeTransport(pages=1)).print_rows(48, 4, rows, 1, status_timeout=0.5, end_tries=2))
+
+
+def test_pin_hashed_and_validated(client):
+    assert client.put("/api/settings", json={"values": {"admin_pin": "12"}}).status_code == 400
+    assert client.put("/api/settings", json={"values": {"admin_pin": "abcd"}}).status_code == 400
+    assert client.put("/api/settings", json={"values": {"admin_pin": "4321"}}).status_code == 200
+    with db.get_conn() as conn:
+        stored = conn.execute("SELECT value FROM settings WHERE key='admin_pin'").fetchone()[0]
+    assert stored.startswith("pbkdf2$") and "4321" not in stored
+    assert client.post("/api/admin/check", headers={"X-Admin-Pin": "4321"}).status_code == 200
+    # a PIN kikapcsolható, de csak a jelenlegi PIN-nel
+    assert client.put("/api/settings", json={"values": {"admin_pin_clear": "1"}}).status_code == 401
+    r = client.put("/api/settings", json={"values": {"admin_pin_clear": "1"}}, headers={"X-Admin-Pin": "4321"})
+    assert r.status_code == 200 and r.json()["admin_pin_set"] == "0" and r.json()["pin_setup_done"] == "1"
+
+
+def test_pin_bruteforce_lockout(client):
+    client.put("/api/settings", json={"values": {"admin_pin": "4321"}})
+    for _ in range(5):
+        assert client.post("/api/admin/check", headers={"X-Admin-Pin": "0000"}).status_code == 401
+    r = client.post("/api/admin/check", headers={"X-Admin-Pin": "4321"})     # zárolás alatt a helyes PIN sem jó
+    assert r.status_code == 429 and "mp" in r.json()["detail"]
+
+
+def test_plain_pin_migrated_to_hash(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "p.db")
+    db.init_db()
+    with db.get_conn() as conn:
+        conn.execute("UPDATE settings SET value='9876' WHERE key='admin_pin'")
+    db.init_db()
+    with db.get_conn() as conn:
+        stored = conn.execute("SELECT value FROM settings WHERE key='admin_pin'").fetchone()[0]
+    assert stored.startswith("pbkdf2$") and db.verify_pin("9876", stored) and not db.verify_pin("1111", stored)
+
+
+def test_exports_need_pin_and_learning_is_limited(client):
+    client.put("/api/settings", json={"values": {"admin_pin": "4321"}})
+    assert client.get("/api/export-xlsx").status_code == 401
+    assert client.get("/api/export-docx").status_code == 401
+    assert client.get("/api/documents/file/x.docx").status_code == 401
+    r = client.post("/api/products", json={"name": "Új", "seq_next": 500, "custom_label_text": "hack", "template_name": "x"})
+    assert r.status_code == 201
+    assert r.json()["seq_next"] == 1 and r.json()["custom_label_text"] is None and r.json()["template_name"] is None
+
+
+def test_print_image_limits(client):
+    import base64, io
+    big = Image.new("L", (400, 20), 255)
+    buf = io.BytesIO(); big.save(buf, "PNG")
+    r = client.post("/api/print-image", json={"image": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()})
+    assert r.status_code == 400
+    assert client.post("/api/print-image", json={"image": "A" * (2 * 1024 * 1024 + 1)}).status_code == 400
+
+
+def test_doc_write_failure_is_retried_without_duplicates(client, tmp_path, monkeypatch):
+    from app import main
+    real_replace = documents.os.replace
+
+    def locked(src, dst):
+        if str(dst).endswith(".xlsx"):
+            raise PermissionError("nyitva")
+        return real_replace(src, dst)
+
+    pid = _prod(client)
+    monkeypatch.setattr(documents.os, "replace", locked)
+    res = client.post("/api/thaw", json={"product_id": pid}).json()
+    assert res["documents"]["errors"] and res["documents"]["failed_formats"] == ["xlsx"]
+    assert list((tmp_path / "output").glob("*.tmp*")) == []                # nem marad ideiglenes fájl
+    with db.get_conn() as conn:
+        row = conn.execute("SELECT doc_pending, doc_pending_fmts FROM thaw_logs").fetchone()
+    assert (row["doc_pending"], row["doc_pending_fmts"]) == (1, "xlsx")
+
+    monkeypatch.setattr(documents.os, "replace", real_replace)
+    main.flush_pending()
+    with db.get_conn() as conn:
+        assert conn.execute("SELECT doc_pending FROM thaw_logs").fetchone()[0] == 0
+    now = logic.now()
+    ws = load_workbook(tmp_path / "output" / f"haccp_{now.year}_{now.month:02d}.xlsx").worksheets[0]
+    assert ws["A2"].value == int(res["log"]["thaw_code"])
+    assert len(Document(tmp_path / "output" / f"haccp_{now.year}_{now.month:02d}.docx").tables[0].rows) == 2   # fejléc + 1 sor: a docx nem duplázódott
+
+
+def test_created_at_is_local_time(client):
+    pid = _prod(client)
+    log = client.post("/api/thaw", json={"product_id": pid}).json()["log"]
+    assert "+0" in log["created_at"] or "+1" in log["created_at"] or "+02" in log["created_at"]
+
+
+def test_name_override_on_label_and_log(client):
+    pid = _prod(client)
+    res = client.post("/api/thaw", json={"product_id": pid, "name_override": "Teszt kifli"}).json()
+    assert res["log"]["product_name"] == "Teszt kifli"
+    assert "Teszt kifli" in res["label_lines"][0]
+
+
+@pytest.mark.parametrize("text", [
+    "Fogy 2099-01-01 12:00", "Fogy 12.31. 15:00", "2026.12.31.", "2026. 12. 31", "2026/12/31", "31.12.2026",
+    "12/31", "Lejár 15:00", "dec 31", "31 dec", "szept. 5", "5. szeptember", "January 5", "Mar 3", "márc. 3", "okt 12",
+    "2099.01.01.", "2099-01-01 12:00", "12.31. 15:00", "31.12.2099", "31/12", "dec. 31.", "Szeptember 5", "május 1.",
+    "15:00", "januári 5", "jan.",
+    "Lejár 2099 12 31", "2099 1 5", "31 12 2099", "Fogy 20991231", "20270105",
+])
+def test_looks_like_date_positive(text, client):
+    assert logic.looks_like_date(text)
+    r = client.post("/api/custom-print", json={"lines": [text]})
+    assert r.status_code == 400 and "Határidős" in r.json()["detail"]
+
+
+@pytest.mark.parametrize("text", [
+    "Tálca 3", "Allergén: glutén", "#12", "40x20", "Fogyasztható / Consume by",
+    "#3 Marhás wrap", "Marhás 2 db", "2 májas hurka", "Májas 3", "Decens 4", "1/2 adag", "3/4 tálca", "0/5 db",
+    "Junior menü 2", "Augusztusi akció 3", "Ár: 1.5 kg",
+    "Tálca 2 3 4", "Pizza 32 cm", "Rendelés 12345678", "Rendelés 20125678", "Cikkszám 19991231", "1000 2 3",
+    "2099 13 01", "2099 12 32",
+])
+def test_looks_like_date_negative(text, client):
+    assert not logic.looks_like_date(text)
+    assert client.post("/api/custom-print", json={"lines": [text]}).status_code == 200
+
+
+def _edit(client, pid, lines, prev, **extra):
+    return client.post("/api/thaw", json={"product_id": pid, "preview_code": prev["thaw_code"], "preview_fog": prev["fog"],
+                                          "label_lines": lines, **extra})
+
+
+def test_deadline_protection_cannot_be_bypassed(client):
+    pid = _prod(client)
+    prev = client.post("/api/thaw/preview", json={"product_id": pid}).json()
+    name_line, caption, fog = prev["label_lines"]
+    assert _edit(client, pid, [name_line, caption, fog + " 2099.01.01."], prev).status_code == 400   # hozzáfűzött dátum
+    assert _edit(client, pid, [name_line, caption, fog, "Fogy: 2099.01.01. 00:00"], prev).status_code == 400  # plusz sor
+    assert _edit(client, pid, [name_line, "Lejár: 2099.01.01.", fog], prev).status_code == 400           # új dátum másik sorban
+    ok = _edit(client, pid, [name_line + " (fél adag)", caption, fog], prev)
+    assert ok.status_code == 201 and ok.json()["log"]["label_edited"] == 1
+
+
+def test_date_in_template_without_fog_placeholder(client):
+    pid = _prod(client)
+    client.put("/api/settings", json={"values": {"label_template": "#{kod} {nev}|Lejár: {kiolv}"}})
+    prev = client.post("/api/thaw/preview", json={"product_id": pid}).json()
+    assert _edit(client, pid, [prev["label_lines"][0], "Lejár: 2099.01.01."], prev).status_code == 400
+
+
+def test_edited_label_requires_preview_ids(client):
+    pid = _prod(client)
+    client.put("/api/settings", json={"values": {"label_template": "Kód {kod}|{fog}"}})
+    prev = client.post("/api/thaw/preview", json={"product_id": pid}).json()
+    client.post("/api/thaw", json={"product_id": pid})
+    client.post("/api/thaw", json={"product_id": pid})
+    r = client.post("/api/thaw", json={"product_id": pid, "label_lines": ["Kód 1 x", prev["fog"]]})   # azonosító nélkül
+    assert r.status_code == 400 and "előnézet" in r.json()["detail"]
+    r = _edit(client, pid, ["Kód 1 x", prev["fog"]], prev)                                            # elavult azonosítóval
+    assert r.status_code == 409
+
+
+def test_static_cache_headers_and_version(client, tmp_path, monkeypatch):
+    r = client.get("/static/js/app.js")
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-cache"
+    assert client.get("/static/vendor/html5-qrcode.min.js").headers["cache-control"] == "public, max-age=604800"
+    v1 = client.get("/api/version").json()["version"]
+    assert v1 == client.get("/api/version").json()["version"]                     # stabil két hívás között
+    from app import main
+    assert main.compute_version() == v1
+    fake = tmp_path / "static"
+    fake.mkdir()
+    (fake / "a.js").write_text("1")
+    monkeypatch.setattr(main, "STATIC_DIR", fake)
+    changed = main.compute_version()
+    (fake / "a.js").write_text("2")
+    assert changed != main.compute_version() != v1
+
+
+def test_pin_required_on_server_for_fresh_db(fresh_client):
+    c = fresh_client
+    assert c.put("/api/products/1", json={"name": "X"}).status_code == 403
+    assert c.put("/api/settings", json={"values": {"print_mode": "none"}}).status_code == 403   # csak a PIN adható meg
+    assert c.get("/api/export-xlsx").status_code == 403
+    assert c.put("/api/settings", json={"values": {"admin_pin": "1234"}}).status_code == 200
+    assert c.put("/api/products/1", json={"name": "X"}, headers={"X-Admin-Pin": "1234"}).status_code == 200
+    assert c.put("/api/products/1", json={"name": "Y"}).status_code == 401
+
+
+def test_ask_qty_on_scan_setting(client):
+    assert client.get("/api/settings").json()["ask_qty_on_scan"] == "0"
+    assert client.put("/api/settings", json={"values": {"ask_qty_on_scan": "x"}}).status_code == 400
+    assert client.put("/api/settings", json={"values": {"ask_qty_on_scan": "1"}}).json()["ask_qty_on_scan"] == "1"
+
+
+def test_failed_print_still_sends_end_print():
+    import asyncio
+    t = _FakeTransport(pages=0)
+    sent = []
+    orig = t.write
+
+    async def spy(data):
+        sent.append(data[2])
+        await orig(data)
+
+    t.write = spy
+    with pytest.raises(printer.PrinterError, match="nem igazolta"):
+        asyncio.run(printer.NiimbotB1(t).print_rows(48, 4, [b"\x00" * 6] * 4, 1, status_timeout=0.2, end_tries=20))
+    assert printer.Cmd.END_PRINT in sent                       # a hiba ellenére lezárta a nyomtatót
+
+
+def test_pending_rows_are_rebuilt_in_order(client, tmp_path, monkeypatch):
+    pid = _prod(client)
+    real = documents._atomic_append
+    state = {"fail": False}
+
+    def flaky(path, fmt, recs, cfg):
+        if state["fail"] and fmt == "xlsx":
+            raise PermissionError("nyitva")
+        return real(path, fmt, recs, cfg)
+
+    monkeypatch.setattr(documents, "_atomic_append", flaky)
+    client.post("/api/thaw", json={"product_id": pid})
+    state["fail"] = True
+    client.post("/api/thaw", json={"product_id": pid})
+    state["fail"] = False
+    client.post("/api/thaw", json={"product_id": pid})            # sikeres írás: a függő sor időrendben pótlódik
+    now = logic.now()
+    ws = load_workbook(tmp_path / "output" / f"haccp_{now.year}_{now.month:02d}.xlsx").worksheets[0]
+    assert [ws[f"A{r}"].value for r in (2, 3, 4)] == [1, 2, 3]
+    with db.get_conn() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM thaw_logs WHERE doc_pending = 1").fetchone()[0] == 0
+
+
+# ---------------------------------------------------------------- 3. kör: név és termékadatok nem vihetnek dátumot a matricára
+
+PIN_H = {"X-Admin-Pin": "1234"}
+
+
+def test_name_with_month_prefix_is_editable_and_printable(client):
+    r = client.post("/api/products", json={"name": "Marhás wrap"})
+    assert r.status_code == 201
+    pid = r.json()["id"]
+    prev = client.post("/api/thaw/preview", json={"product_id": pid}).json()
+    ok = _edit(client, pid, [prev["label_lines"][0] + " (fél)"] + prev["label_lines"][1:], prev)
+    assert ok.status_code == 201 and ok.json()["log"]["label_edited"] == 1
+    client.put("/api/settings", json={"values": {"admin_pin": "1234"}})
+    assert client.post("/api/custom-print", json={"lines": ["1/2 adag"]}, headers=PIN_H).status_code == 200
+
+
+@pytest.mark.parametrize("name", ["Fogy: 2099.01.01. 00:00", "Kifli 15:00", "2099.01.01.", "dec. 31."])
+def test_name_override_with_date_rejected(client, name):
+    pid = _prod(client)
+    r = client.post("/api/thaw", json={"product_id": pid, "name_override": name})
+    assert r.status_code == 400 and "dátumot" in r.json()["detail"]
+    assert client.get("/api/logs/today").json() == []
+
+
+def test_name_override_ok(client):
+    pid = _prod(client)
+    r = client.post("/api/thaw", json={"product_id": pid, "name_override": "Marhás wrap (fél adag)"})
+    assert r.status_code == 201 and "Marhás wrap (fél adag)" in r.json()["label_lines"][0]
+
+
+@pytest.mark.parametrize("body", [{"name": "2099.01.01."}, {"name": "Kifli", "category": "dec. 31."}])
+def test_product_create_with_date_rejected(client, body):
+    r = client.post("/api/products", json=body)
+    assert r.status_code == 400 and "dátumot" in r.json()["detail"]
+
+
+def test_product_template_and_setting_with_fixed_date_rejected(client):
+    client.put("/api/settings", json={"values": {"admin_pin": "1234"}})
+    pid = _prod(client)
+    base = client.get("/api/products").json()
+    prod = next(p for p in base if p["id"] == pid)
+    body = {k: prod[k] for k in ("name", "category", "thaw_hours", "shelf_life_days", "shelf_life_hours", "shelf_life_base")}
+    r = client.put(f"/api/products/{pid}", json={**body, "custom_label_text": "#{kod}|Fogy: 2099.01.01."}, headers=PIN_H)
+    assert r.status_code == 400 and "helyőrző" in r.json()["detail"]
+    r = client.put("/api/settings", json={"values": {"label_template": "#{kod}|2099.01.01."}}, headers=PIN_H)
+    assert r.status_code == 400 and "helyőrző" in r.json()["detail"]
+    ok = client.put(f"/api/products/{pid}", json={**body, "custom_label_text": "#{kod} {nev}|Fogy: {fog}"}, headers=PIN_H)
+    assert ok.status_code == 200
+
+
+def test_thaw_defense_in_depth_blocks_date_in_stored_name(client):
+    pid = _prod(client)
+    with db.get_conn() as conn:       # a validátort megkerülve kerül dátum a termék nevébe
+        conn.execute("UPDATE products SET name = ? WHERE id = ?", ("Kifli 2099.01.01.", pid))
+    r = client.post("/api/thaw", json={"product_id": pid})
+    assert r.status_code == 400 and "számolttól" in r.json()["detail"]
+    assert client.get("/api/logs/today").json() == []
+
+
+@pytest.mark.parametrize("name", ["Lejár 2099 12 31", "Fogy 20991231"])
+def test_name_override_spaced_or_compact_date_rejected(client, name):
+    pid = _prod(client)
+    r = client.post("/api/thaw", json={"product_id": pid, "name_override": name})
+    assert r.status_code == 400 and "dátumot" in r.json()["detail"]
+
+
+def test_name_override_with_count_still_ok(client):
+    pid = _prod(client)
+    assert client.post("/api/thaw", json={"product_id": pid, "name_override": "Marhás wrap 2 db"}).status_code == 201
+
+
+def test_a4_print_mode_settings(client):
+    assert client.put("/api/settings", json={"values": {"print_mode": "a4", "a4_cols": "3", "a4_rows": "8"}}).status_code == 200
+    s = client.get("/api/settings").json()
+    assert s["print_mode"] == "a4" and s["a4_cols"] == "3" and s["a4_rows"] == "8"
+    assert client.put("/api/settings", json={"values": {"a4_cols": "0"}}).status_code == 400
+    assert client.put("/api/settings", json={"values": {"a4_rows": "99"}}).status_code == 400
+    assert client.put("/api/settings", json={"values": {"print_mode": "nope"}}).status_code == 400
+
+
+def test_connect_info_lists_lan_urls(client, monkeypatch):
+    from app import netinfo
+    monkeypatch.setattr(netinfo, "local_ips", lambda: ["192.168.1.20"])
+    r = client.get("/api/connect-info")
+    assert r.status_code == 200
+    assert r.json()["urls"] == ["http://192.168.1.20:80"] or r.json()["urls"][0].startswith("http://192.168.1.20:")
+    assert (BASE_STATIC := __import__("pathlib").Path(__file__).resolve().parent.parent / "static" / "vendor" / "qrcode.mjs").exists()
+
+
+def test_ensure_cert_generates_and_regenerates_on_new_ip(tmp_path, monkeypatch):
+    from app import certs
+    monkeypatch.setattr(certs, "CERT_DIR", tmp_path / "certs")
+    monkeypatch.setattr(certs, "local_ips", lambda: ["192.168.1.20"])
+    cert, key = certs.ensure_cert()
+    first = open(cert, "rb").read()
+    assert b"BEGIN CERTIFICATE" in first and b"PRIVATE KEY" in open(key, "rb").read()
+    certs.ensure_cert()
+    assert open(cert, "rb").read() == first                      # változatlan címeknél marad
+    monkeypatch.setattr(certs, "local_ips", lambda: ["192.168.1.20", "10.0.0.5"])
+    certs.ensure_cert()
+    assert open(cert, "rb").read() != first                      # új IP-cím: újragenerálja
+    assert certs.cert_is_current(["localhost", "10.0.0.5"])
+
+
+def test_cert_download_serves_only_public_cert(client, tmp_path, monkeypatch):
+    from app import main, certs
+    monkeypatch.setattr(main, "BASE_DIR", tmp_path)
+    assert client.get("/api/cert").status_code == 404
+    monkeypatch.setattr(certs, "CERT_DIR", tmp_path / "certs")
+    certs.make_cert(["localhost"])
+    r = client.get("/api/cert")
+    assert r.status_code == 200 and b"BEGIN CERTIFICATE" in r.content and b"PRIVATE" not in r.content

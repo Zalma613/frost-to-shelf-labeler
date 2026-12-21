@@ -1,8 +1,8 @@
 // Kamerás vonalkód-olvasás. Elsődlegesen a böngésző beépített BarcodeDetector-a
-// (Chrome Android – internet nélkül is működik), ha az nincs, a html5-qrcode könyvtár (CDN).
+// (Chrome Android), ha az nincs, a helyben tárolt html5-qrcode könyvtár. Nincs CDN, internet nélkül is működik.
 
 const FORMATS = ["ean_13", "ean_8", "code_128", "upc_a", "upc_e", "itf", "code_39", "data_matrix", "qr_code"];
-const H5_URL = "https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js";
+const H5_URL = "/static/vendor/html5-qrcode.min.js";
 
 let overlay, video, stream, rafId, h5, resolveFn;
 
@@ -13,8 +13,8 @@ function ensureOverlay() {
   overlay.innerHTML = `
     <div class="scan-box">
       <div class="scan-view"><video playsinline muted></video><div id="h5reader"></div><div class="scan-line"></div></div>
-      <p class="scan-hint">Tartsd a vonalkódot a keretbe</p>
-      <button type="button" class="btn btn-ghost btn-lg scan-cancel">✖ Mégse</button>
+      <p class="scan-hint">Vonalkód a keretbe</p>
+      <button type="button" class="btn btn-ghost scan-cancel">Mégse</button>
     </div>`;
   document.body.appendChild(overlay);
   video = overlay.querySelector("video");
@@ -25,7 +25,7 @@ function loadScript(src) {
   return new Promise((res, rej) => {
     if ([...document.scripts].some((s) => s.src === src)) return res();
     const s = document.createElement("script");
-    s.src = src; s.onload = res; s.onerror = () => rej(new Error("A vonalkód-olvasó könyvtár nem tölthető be (nincs internet?)."));
+    s.src = src; s.onload = res; s.onerror = () => rej(new Error("A vonalkód-olvasó könyvtár nem tölthető be ."));
     document.head.appendChild(s);
   });
 }
@@ -84,7 +84,7 @@ async function useHtml5() {
 export async function scanBarcode() {
   ensureOverlay();
   if (!window.isSecureContext) {
-    throw new Error("A kamerához HTTPS vagy localhost cím kell. Lásd README → HTTPS.");
+    throw new Error("A kamerához HTTPS vagy localhost kell (lásd README).");
   }
   overlay.classList.remove("hidden");
   const p = new Promise((res) => { resolveFn = res; });
