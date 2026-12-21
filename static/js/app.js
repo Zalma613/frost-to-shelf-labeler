@@ -310,6 +310,7 @@ async function openConfirm(product, { barcode = null, factoryExpiry = null, unce
   $("#cName").textContent = nameOverride || product.name;
   $("#cSeq").textContent = `#${preview.thaw_code}`;
   $("#cNameInput").value = nameOverride || product.name; $("#cNameInput").classList.toggle("hidden", !nameOverride);
+  $("#cNameErr").classList.add("hidden");
   if (nameOverride) {   // a szerkesztetlen matricán az átírt név is látszik
     state.confirm.curName = nameOverride;
     state.confirm.labelLines = state.confirm.labelLines.map((l, i) => (i === 0 ? l.replace(product.name, nameOverride) : l));
@@ -335,8 +336,14 @@ $("#cRename").addEventListener("click", () => {
   const i = $("#cNameInput"); i.classList.toggle("hidden");
   if (!i.classList.contains("hidden")) { i.focus(); i.select(); }
 });
+// A szerver ugyanezt ellenőrzi (egyszerűsítve); itt csak azonnali visszajelzés.
+const NAME_DATE_RE = /\d{4}\s*[.\-/]\s*\d{1,2}|\d{1,2}\s*[.\-/]\s*\d{1,2}\s*[.\-/]\s*\d{4}|\d{1,2}:\d{2}|\d{1,2}\.\s?\d{1,2}\./;
 $("#cNameInput").addEventListener("input", (e) => {
   const c = state.confirm, name = e.target.value.trim();
+  const bad = NAME_DATE_RE.test(name);
+  $("#cNameErr").classList.toggle("hidden", !bad);
+  e.target.setAttribute("aria-invalid", bad ? "true" : "false");
+  if (bad) { shake(e.target); return; }     // az előnézet és a mentendő név a legutóbbi érvényes marad
   c.nameOverride = name || null;
   $("#cName").textContent = name || c.product.name;
   // szerkesztetlen matricán az átírt név a matricára is rákerül (a szerver ugyanígy építi a sorokat)
@@ -407,6 +414,7 @@ $("#cSave").addEventListener("click", async () => {
   if (c.product.require_factory_expiry && !$("#cExpiry").value) {
     toast("Add meg a gyári lejáratot.", "err"); shake($("#cExpiry")); $("#cExpiry").focus(); return;
   }
+  if (!$("#cNameErr").classList.contains("hidden")) { toast("A név nem tartalmazhat dátumot.", "err"); $("#cNameInput").focus(); return; }
   let skipPrint = false;
   try { await ensurePrinterReady(); }
   catch (e) {

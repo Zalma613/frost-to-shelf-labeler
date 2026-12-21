@@ -75,7 +75,8 @@
         </div>
         <button id="cRename" type="button" class="icon-btn" aria-label="Név átírása ehhez a kiolvasztáshoz"><svg class="ico"><use href="#i-pen"/></svg></button>
       </div>
-      <input id="cNameInput" class="input hidden" maxlength="100" aria-label="Termék neve ehhez a kiolvasztáshoz">
+      <input id="cNameInput" class="input hidden" maxlength="100" aria-label="Termék neve ehhez a kiolvasztáshoz" aria-describedby="cNameErr">
+      <p id="cNameErr" class="hint name-err hidden" role="alert">A név nem tartalmazhat dátumot.</p>
     </div>
 
     <div class="printer-stage">

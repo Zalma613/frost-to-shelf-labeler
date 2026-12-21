@@ -61,6 +61,15 @@ python run.py --https
 ```
 Az első megnyitáskor a böngésző figyelmeztet. A „Speciális → Tovább” gombbal mehetsz tovább.
 
+## Frissítés
+
+Új verzió telepítése után a felület magától jelzi a változást („Új verzió érhető el” sáv). **Ennél a frissítésnél egyszer** viszont minden tableten és telefonon kényszerített újratöltés kell, mert a régi verzió még a `no-cache` fejléc nélkül került a böngésző gyorsítótárába, és az ilyen gépeken a régi JS fut (a frissítési sáv sem jelenik meg):
+
+- **Android Chrome:** menü → Beállítások → Adatvédelem és biztonság → Böngészési adatok törlése → csak a „Gyorsítótárazott képek és fájlok” → Törlés.
+- **Asztali gép:** Ctrl+Shift+R.
+
+Ezután a további frissítéseket a felület jelzi.
+
 ## Nyomtatás (Beállítások → Nyomtatás)
 
 | Mód | Mikor használd |

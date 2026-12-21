@@ -223,6 +223,7 @@ select.input { padding-right: 12px; }
   60% { transform: translateY(4%); }
   100% { transform: translateY(0); }
 }
+.name-err { color: var(--danger); font-weight: 600; }
 .hint { margin: 0; font-size: .88rem; color: var(--ink-3); }
 .lines-edit { display: flex; flex-direction: column; gap: 8px; width: 100%; animation: viewIn .25s var(--ease); }
 .sample { display: flex; justify-content: center; padding: 18px; background: var(--paper); border-radius: var(--r-md); }

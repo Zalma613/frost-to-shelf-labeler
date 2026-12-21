@@ -9,5 +9,6 @@ A futó példány (`...\frost-to-shelf-pr2\frost-to-shelf-labeler-claude-project
 5. `python -m pytest -q` legyen zöld, majd indítsd el: `python run.py`.
 6. Az első indításkor az adatbázis magától migrál (új oszlopok, a régi PIN hash-re cserélődik). A régi naplósorok megmaradnak. Az első indítás előtt készíts másolatot a `data/fresh_corner.db` fájlról.
 7. Commit és push.
+8. **Egyszeri kényszerített újratöltés** minden tableten és telefonon (Android Chrome: menü → Beállítások → Adatvédelem → Böngészési adatok törlése → gyorsítótárazott képek és fájlok; asztali gépen Ctrl+Shift+R). Enélkül a régi JS futhat tovább, és a frissítési sáv sem jelenik meg. Utána a frissítéseket a felület magától jelzi.
 
 Egyszerűbb út: a GitHub-ág (`zalma613/frost-to-shelf-labeler`, `claude/project-thread-uzx4ug`) klónozása, majd a `data/`, `output/` és `templates/` mappák átmásolása.

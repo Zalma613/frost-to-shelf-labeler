@@ -153,6 +153,33 @@ class ProductIn(BaseModel):
         return v
 
 
+NAME_DATE_MSG = "A név nem tartalmazhat dátumot vagy időpontot."
+TEMPLATE_DATE_MSG = "A matricasablonba nem írható fix dátum; használd a {fog} / {kiolv} / {kivet} / {gyari} helyőrzőket."
+_PLACEHOLDER = re.compile(r"\{[^{}]*\}")
+
+
+def _no_date_in_name(v: Optional[str]) -> None:
+    if v and logic.looks_like_date(v):
+        raise HTTPException(400, NAME_DATE_MSG)
+
+
+def _no_date_in_template(v: Optional[str]) -> None:
+    """A helyőrzők (`{…}`) nélküli maradék szöveg ne legyen dátumszerű."""
+    if v and logic.looks_like_date(_PLACEHOLDER.sub(" ", v)):
+        raise HTTPException(400, TEMPLATE_DATE_MSG)
+
+
+def _no_foreign_date(lines: list[str], fields: dict) -> None:
+    """Mélységi védelem: a sorokban dátumszerű rész csak a kiszámolt mezőértékekből állhat."""
+    vals = sorted({fields.get(k) for k in ("fog", "kiolv", "kivet", "gyari") if fields.get(k)}, key=len, reverse=True)
+    for l in lines:
+        rest = l
+        for v in vals:
+            rest = rest.replace(v, " ")
+        if logic.looks_like_date(rest):
+            raise HTTPException(400, "A matricára nem kerülhet a számolttól eltérő dátum.")
+
+
 class BarcodeIn(BaseModel):
     code: str = Field(min_length=1, max_length=200)
 
@@ -207,6 +234,8 @@ def list_products(quick: bool = False):
 
 
 def _save_product(conn, data: ProductIn, pid: Optional[int] = None) -> dict:
+    _no_date_in_name(data.name); _no_date_in_name(data.category)
+    _no_date_in_template(data.custom_label_text)
     vals = data.model_dump()
     seq_next = vals.pop("seq_next", None)
     expected = vals.pop("seq_next_expected", None)
@@ -326,6 +355,7 @@ def thaw(data: ThawIn):
         if p["require_factory_expiry"] and not data.factory_expiry:
             raise HTTPException(400, "Ennél a terméknél kötelező megadni a gyári lejáratot.")
         removed, thawed, consume, l_thawed, l_consume = _timed(conn, p)
+        _no_date_in_name((data.name_override or "").strip())
         name = (data.name_override or "").strip() or p["name"]
         conn.execute("BEGIN IMMEDIATE")
         try:
@@ -364,6 +394,7 @@ def thaw(data: ThawIn):
                     if len(lines) > max(len(built), 1):
                         raise HTTPException(400, "Új sor nem adható a matricához.")
                     edited = 1
+            _no_foreign_date(lines, logic.label_fields(rec))
             cur = conn.execute(
                 "INSERT INTO thaw_logs(thaw_code, product_id, product_name_snapshot, category_snapshot, barcode,"
                 " template_name, factory_expiry, removed_at, thawed_at, consume_until, quantity, label_text,"
@@ -621,6 +652,7 @@ def write_settings(data: SettingsIn, request: Request, x_admin_pin: Optional[str
             if not ok:
                 raise HTTPException(400, f"Érvénytelen érték ({k}): {lo} és {hi} közötti szám kell.")
             vals[k] = str(int(float(vals[k])))
+    _no_date_in_template(vals.get("label_template"))
     if len(vals.get("label_template", "")) > 300:
         raise HTTPException(400, "A matricasablon legfeljebb 300 karakter lehet.")
     if "print_mode" in vals and vals["print_mode"] not in ("bluetooth", "usb", "ble_server", "none"):

@@ -252,23 +252,42 @@ def find_product(products: list[dict], lookup_codes: list[str]) -> dict | None:
 # Dátumszerű szöveg felismerése (egyedi és szerkesztett matricákon tiltott)
 # ---------------------------------------------------------------------------
 
-_MONTHS = (r"jan(?:uár|uary)?|feb(?:r(?:uár|uary)?)?|már(?:c(?:ius)?)?|mar(?:ch)?|ápr(?:ilis)?|apr(?:il)?|máj(?:us)?|may|"
-           r"jún(?:ius)?|jun(?:e)?|júl(?:ius)?|jul(?:y)?|aug(?:usztus|ust)?|szep(?:t(?:ember)?)?|sep(?:t(?:ember)?)?|"
-           r"okt(?:óber)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?")
+_L = "a-záéíóöőúüű"
+# Teljes hónapnevek (magyarul ragozva is: „januári”, „szeptemberi”) és angolul.
+_MONTH_FULL = (r"január|február|március|április|május|június|július|augusztus|szeptember|október|november|december|"
+               r"january|february|march|april|june|july|august|september|october")
+# Rövidítések: pont nélkül csak szám mellett számítanak.
+_MONTH_ABBR = (r"jan|febr?|már|márc|mar|ápr|apr|máj|may|jún|jun|júl|jul|aug|szept?|sept?|okt|oct|nov|dec")
+_MONTH_ABBR_DOT = _MONTH_ABBR.replace("|may", "")
+_B = rf"(?<![{_L}])"          # szóhatár előtt
+_E = rf"(?![{_L}])"           # szóhatár után
+_MON = rf"(?:(?:{_MONTH_FULL})[{_L}]*|(?:{_MONTH_ABBR}))"
 DATE_ANY = re.compile(
     r"\d{4}\s*[./-]\s*\d{1,2}\s*[./-]\s*\d{1,2}"          # ÉÉÉÉ.HH.NN  ÉÉÉÉ-HH-NN  ÉÉÉÉ/HH/NN
     r"|\b\d{1,2}\s*[./-]\s*\d{1,2}\s*[./-]\s*\d{4}\b"      # NN.HH.ÉÉÉÉ
-    r"|\b\d{1,2}\.\s?\d{1,2}\."                           # HH.NN.
-    r"|\b\d{1,2}\s*/\s*\d{1,2}\b"                          # NN/HH
-    r"|\b\d{1,2}:\d{2}\b"                                 # időpont
-    rf"|\b(?:{_MONTHS})[a-záéíóöőúüű]*\.?\s*\d"             # hónapnév + szám (dec 31, szept. 5)
-    rf"|\d\.?\s*(?:{_MONTHS})[a-záéíóöőúüű]*\b",            # szám + hónapnév (31 dec, 5. szept)
+    r"|\b\d{1,2}:\d{2}\b"                                     # időpont
+    rf"|{_B}(?:{_MONTH_ABBR_DOT})\.(?![{_L}\d])"                # rövidítés ponttal (jan., szept.)
+    rf"|{_B}{_MON}{_E}\.?\s*\d"                                 # hónapnév + szám (dec 31, szept. 5)
+    rf"|(?<!\d)\d{{1,2}}\.?\s*{_MON}{_E}",                      # szám + hónapnév (31 dec, 5. szept)
     re.IGNORECASE)
+_SLASH = re.compile(r"(?<![\d/])(\d{1,2})\s*/\s*(\d{1,2})(?![\d/])")
+_DOTS = re.compile(r"(?<![\d.])(\d{1,2})\.\s?(\d{1,2})\.(?!\d)")
 
 
 def looks_like_date(text: str) -> bool:
     """Igaz, ha a szöveg dátumnak vagy időpontnak látszik (több formátumban, magyarul és angolul)."""
-    return bool(DATE_ANY.search(text or ""))
+    text = text or ""
+    if DATE_ANY.search(text):
+        return True
+    for m in _SLASH.finditer(text):               # 12/31, 31/12 igen; 1/2, 3/4 nem (törtek)
+        a, b = int(m.group(1)), int(m.group(2))
+        if (a > 12 and a <= 31 and 1 <= b <= 12) or (b > 12 and b <= 31 and 1 <= a <= 12):
+            return True
+    for m in _DOTS.finditer(text):                # 12.31.  31.12.  érvényes nap/hónap
+        a, b = int(m.group(1)), int(m.group(2))
+        if (1 <= a <= 12 and 1 <= b <= 31) or (1 <= a <= 31 and 1 <= b <= 12):
+            return True
+    return False
 
 
 # ---------------------------------------------------------------------------

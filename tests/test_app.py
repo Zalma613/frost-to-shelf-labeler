@@ -509,6 +509,8 @@ def test_name_override_on_label_and_log(client):
 @pytest.mark.parametrize("text", [
     "Fogy 2099-01-01 12:00", "Fogy 12.31. 15:00", "2026.12.31.", "2026. 12. 31", "2026/12/31", "31.12.2026",
     "12/31", "Lejár 15:00", "dec 31", "31 dec", "szept. 5", "5. szeptember", "January 5", "Mar 3", "márc. 3", "okt 12",
+    "2099.01.01.", "2099-01-01 12:00", "12.31. 15:00", "31.12.2099", "31/12", "dec. 31.", "Szeptember 5", "május 1.",
+    "15:00", "januári 5", "jan.",
 ])
 def test_looks_like_date_positive(text, client):
     assert logic.looks_like_date(text)
@@ -516,7 +518,11 @@ def test_looks_like_date_positive(text, client):
     assert r.status_code == 400 and "Határidős" in r.json()["detail"]
 
 
-@pytest.mark.parametrize("text", ["Tálca 3", "Allergén: glutén", "#12", "40x20", "Fogyasztható / Consume by"])
+@pytest.mark.parametrize("text", [
+    "Tálca 3", "Allergén: glutén", "#12", "40x20", "Fogyasztható / Consume by",
+    "#3 Marhás wrap", "Marhás 2 db", "2 májas hurka", "Májas 3", "Decens 4", "1/2 adag", "3/4 tálca", "0/5 db",
+    "Junior menü 2", "Augusztusi akció 3", "Ár: 1.5 kg",
+])
 def test_looks_like_date_negative(text, client):
     assert not logic.looks_like_date(text)
     assert client.post("/api/custom-print", json={"lines": [text]}).status_code == 200
@@ -627,3 +633,62 @@ def test_pending_rows_are_rebuilt_in_order(client, tmp_path, monkeypatch):
     assert [ws[f"A{r}"].value for r in (2, 3, 4)] == [1, 2, 3]
     with db.get_conn() as conn:
         assert conn.execute("SELECT COUNT(*) FROM thaw_logs WHERE doc_pending = 1").fetchone()[0] == 0
+
+
+# ---------------------------------------------------------------- 3. kör: név és termékadatok nem vihetnek dátumot a matricára
+
+PIN_H = {"X-Admin-Pin": "1234"}
+
+
+def test_name_with_month_prefix_is_editable_and_printable(client):
+    r = client.post("/api/products", json={"name": "Marhás wrap"})
+    assert r.status_code == 201
+    pid = r.json()["id"]
+    prev = client.post("/api/thaw/preview", json={"product_id": pid}).json()
+    ok = _edit(client, pid, [prev["label_lines"][0] + " (fél)"] + prev["label_lines"][1:], prev)
+    assert ok.status_code == 201 and ok.json()["log"]["label_edited"] == 1
+    client.put("/api/settings", json={"values": {"admin_pin": "1234"}})
+    assert client.post("/api/custom-print", json={"lines": ["1/2 adag"]}, headers=PIN_H).status_code == 200
+
+
+@pytest.mark.parametrize("name", ["Fogy: 2099.01.01. 00:00", "Kifli 15:00", "2099.01.01.", "dec. 31."])
+def test_name_override_with_date_rejected(client, name):
+    pid = _prod(client)
+    r = client.post("/api/thaw", json={"product_id": pid, "name_override": name})
+    assert r.status_code == 400 and "dátumot" in r.json()["detail"]
+    assert client.get("/api/logs/today").json() == []
+
+
+def test_name_override_ok(client):
+    pid = _prod(client)
+    r = client.post("/api/thaw", json={"product_id": pid, "name_override": "Marhás wrap (fél adag)"})
+    assert r.status_code == 201 and "Marhás wrap (fél adag)" in r.json()["label_lines"][0]
+
+
+@pytest.mark.parametrize("body", [{"name": "2099.01.01."}, {"name": "Kifli", "category": "dec. 31."}])
+def test_product_create_with_date_rejected(client, body):
+    r = client.post("/api/products", json=body)
+    assert r.status_code == 400 and "dátumot" in r.json()["detail"]
+
+
+def test_product_template_and_setting_with_fixed_date_rejected(client):
+    client.put("/api/settings", json={"values": {"admin_pin": "1234"}})
+    pid = _prod(client)
+    base = client.get("/api/products").json()
+    prod = next(p for p in base if p["id"] == pid)
+    body = {k: prod[k] for k in ("name", "category", "thaw_hours", "shelf_life_days", "shelf_life_hours", "shelf_life_base")}
+    r = client.put(f"/api/products/{pid}", json={**body, "custom_label_text": "#{kod}|Fogy: 2099.01.01."}, headers=PIN_H)
+    assert r.status_code == 400 and "helyőrző" in r.json()["detail"]
+    r = client.put("/api/settings", json={"values": {"label_template": "#{kod}|2099.01.01."}}, headers=PIN_H)
+    assert r.status_code == 400 and "helyőrző" in r.json()["detail"]
+    ok = client.put(f"/api/products/{pid}", json={**body, "custom_label_text": "#{kod} {nev}|Fogy: {fog}"}, headers=PIN_H)
+    assert ok.status_code == 200
+
+
+def test_thaw_defense_in_depth_blocks_date_in_stored_name(client):
+    pid = _prod(client)
+    with db.get_conn() as conn:       # a validátort megkerülve kerül dátum a termék nevébe
+        conn.execute("UPDATE products SET name = ? WHERE id = ?", ("Kifli 2099.01.01.", pid))
+    r = client.post("/api/thaw", json={"product_id": pid})
+    assert r.status_code == 400 and "számolttól" in r.json()["detail"]
+    assert client.get("/api/logs/today").json() == []
