@@ -653,7 +653,7 @@ const logRow = (l) => { const due = l.label_consume_until || l.consume_until, ds
       <div class="row${ds ? ` due-${ds.cls}` : ""}">
         <span class="code">#${esc(l.thaw_code)}</span>
         <span class="grow"><b>${esc(l.product_name)}${l.quantity > 1 ? `<span class="badge">${l.quantity} db</span>` : ""}</b>
-          <span class="meta">Kivéve ${fmtShort(l.removed_at)} · kiolvad ${fmtShort(l.label_thawed_at || l.thawed_at)}</span><br>
+          <span class="meta">Kivéve ${fmtShort(l.removed_at)} · kiolvad ${fmtShort(l.label_thawed_at || l.thawed_at)}${l.waste_qty ? ` · selejt ${l.waste_qty} db` : ""}</span><br>
           <span class="meta">Fogy.: <span class="due-txt">${fmtFull(due)}</span>${ds ? `<span class="due-chip ${ds.cls}">${ds.text}</span>` : ""}${l.factory_expiry ? ` · gyári: ${esc(l.factory_expiry.replaceAll("-", "."))}.` : ""}</span></span>
         <button type="button" class="icon-btn" data-reprint="${l.id}" aria-label="Újranyomtatás: ${esc(l.product_name)} #${esc(l.thaw_code)}"><svg class="ico"><use href="#i-print"/></svg></button>
       </div>`; };
@@ -674,10 +674,11 @@ const homeCard = (l, i) => {
   const big = sameDay(d, new Date()) ? hm(d) : `${p2(o.month)}.${p2(o.day)}.`, sub = sameDay(d, new Date()) ? "fogyasztható" : `${hm(d)}-ig`;
   return `<div class="card${ds ? ` ${ds.cls}` : ""}" data-card="${l.id}" style="--i:${i}">
     <div><div class="card-name">${esc(l.product_name)}${l.quantity > 1 ? `<span class="badge">${l.quantity} db</span>` : ""}</div>
-      <span class="card-sub">#${esc(l.thaw_code)} · kivéve ${hm(new Date(l.removed_at))}${ds ? ` · ${ds.text}` : ""}</span></div>
+      <span class="card-sub">#${esc(l.thaw_code)} · kivéve ${hm(new Date(l.removed_at))}${ds ? ` · ${ds.text}` : ""}${l.waste_qty ? ` · selejt ${l.waste_qty} db` : ""}</span></div>
     <div class="card-time"><b>${big}</b><small>${sub}</small></div>
     <div class="card-actions"><div>
       <button type="button" class="btn btn-quiet" data-close="used" data-id="${l.id}">Elfogyott</button>
+      <button type="button" class="btn btn-quiet" data-waste="${l.id}">Selejt</button>
       <button type="button" class="btn btn-danger" data-close="discarded" data-id="${l.id}">Kidobva</button>
       <button type="button" class="icon-btn" data-reprint="${l.id}" aria-label="Újranyomtatás: ${esc(l.product_name)} #${esc(l.thaw_code)}"><svg class="ico"><use href="#i-print"/></svg></button>
     </div></div>
@@ -692,10 +693,19 @@ async function loadToday() {
     $("#todayList").innerHTML = n ? state.todayLogs.map(homeCard).join("") : `<div class="cards-empty">Nincs kiolvasztott tétel.</div>`;
   } catch { /* a főképernyő enélkül is használható */ }
 }
+async function loadSummary() {
+  try {
+    const r = await api(`/api/summary?month=${$("#exportMonth").value}`);
+    animateNum($("#sumEvents"), r.events); animateNum($("#sumWaste"), r.waste); animateNum($("#sumDiscarded"), r.discarded);
+    $("#sumProducts").innerHTML = r.products.length ? r.products.map((p, i) =>
+      `<div class="sum-row" style="--i:${i}"><span>${esc(p.name)}</span><span>${p.events} × · ${p.labels} db${p.waste ? ` · selejt ${p.waste}` : ""}</span></div>`).join("")
+      : `<div class="muted">Ebben a hónapban nincs kiolvasztás.</div>`;
+  } catch { /* az összesítő nélkül is használható */ }
+}
 async function loadLog() {
   if (!$("#logDay").value) $("#logDay").value = todayIso();
   if (!$("#exportMonth").value) $("#exportMonth").value = todayIso().slice(0, 7);
-  updateExportLinks();
+  updateExportLinks(); loadSummary();
   try {
     const logs = await api(`/api/logs?day=${$("#logDay").value}`);
     state.logs = logs;
@@ -717,7 +727,7 @@ function updateExportLinks() {
   $("#dlXlsx").href = `/api/export-xlsx?month=${m}`;
 }
 $("#logDay").addEventListener("change", loadLog);
-$("#exportMonth").addEventListener("change", updateExportLinks);
+$("#exportMonth").addEventListener("change", () => { updateExportLinks(); loadSummary(); });
 /** Havi napló letöltése: vezetői PIN-t kér, ha kell (fetch + blob, így a PIN-fejléc is megy). */
 async function downloadFile(url, fallbackName = "haccp") {
   try {
@@ -743,6 +753,17 @@ $("#docFiles").addEventListener("click", (e) => {
   if (b) downloadFile(`/api/documents/file/${encodeURIComponent(b.dataset.file)}`, b.dataset.file);
 });
 $("#todayList").addEventListener("click", async (e) => {
+  const w = e.target.closest("[data-waste]");
+  if (w) {
+    const l = state.todayLogs.find((x) => x.id === Number(w.dataset.waste));
+    const pick = await ask({ title: "Selejt", text: `${l.product_name} #${l.thaw_code}`, buttons: ["Mentés", "Mégse"],
+      input: { type: "number", inputmode: "numeric", placeholder: "Hány darab?", value: String(l.waste_qty ?? ""), min: 0, max: 999 } });
+    if (pick !== 0) return;
+    const n = askValue === "" ? null : Math.max(0, Math.min(999, Math.floor(Number(askValue)) || 0));
+    try { await api(`/api/logs/${l.id}/waste`, { method: "POST", body: { waste_qty: n } }); toast(n ? `Selejt: ${n} db` : "Selejt törölve"); }
+    catch (err) { toast(err.message, "err"); }
+    loadToday(); return;
+  }
   const b = e.target.closest("[data-close]");
   if (!b) {
     const card = e.target.closest(".card");

@@ -611,7 +611,14 @@ main { padding-top: 6px; padding-bottom: 24px; }
 .modal.err .modal-ico { background: var(--danger); color: #2a0b06; }
 .modal::backdrop { background: rgba(3, 9, 14, .7); }
 
+.stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; text-align: left; }
+.stats b { display: block; font-size: 2.6rem; font-weight: 200; line-height: 1; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+.stats span { color: var(--ink-2); font-size: .82rem; }
+.sum-list { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+.sum-row { display: flex; justify-content: space-between; gap: 12px; padding: 11px 0; border-bottom: 1px solid var(--line); font-size: .92rem; animation: cardIn .45s var(--ease) both; animation-delay: calc(var(--i, 0) * 45ms); }
+.sum-row span:last-child { color: var(--ink-2); text-align: right; }
 @media (prefers-reduced-motion: reduce) {
+  .sum-row { animation: none !important; }
   .rows > *, .chips > *, .hero-num, .tab.active .ico, .scan-hero::after, .card.leaving { animation: none !important; }
   .card, .chip, .card-actions { transition: none !important; }
 }

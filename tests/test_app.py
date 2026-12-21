@@ -880,3 +880,20 @@ def test_scan_endpoint_falls_back_when_unavailable(client, monkeypatch):
     buf = io.BytesIO(); Image.new("RGB", (50, 50), "white").save(buf, "PNG")
     r = client.post("/api/scan", json={"image": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()})
     assert r.status_code == 503
+
+
+def test_month_summary(client):
+    from datetime import datetime
+    a = client.post("/api/products", json={"name": "Összesítő A"}).json()["id"]
+    b = client.post("/api/products", json={"name": "Összesítő B"}).json()["id"]
+    l1 = client.post("/api/thaw", json={"product_id": a, "quantity": 2}).json()["log"]
+    client.post("/api/thaw", json={"product_id": a}).json()
+    l3 = client.post("/api/thaw", json={"product_id": b}).json()["log"]
+    client.post(f"/api/logs/{l1['id']}/waste", json={"waste_qty": 3})
+    client.post(f"/api/logs/{l3['id']}/close", json={"status": "discarded"})
+    m = datetime.now().strftime("%Y-%m")
+    r = client.get("/api/summary", params={"month": m}).json()
+    assert r["events"] == 3 and r["labels"] == 4 and r["waste"] == 3 and r["discarded"] == 1 and r["open"] == 2
+    assert r["products"][0]["name"] == "Összesítő A" and r["products"][0]["events"] == 2
+    assert client.get("/api/summary", params={"month": "2020-01"}).json()["events"] == 0
+    assert client.get("/api/summary", params={"month": "x"}).status_code == 422

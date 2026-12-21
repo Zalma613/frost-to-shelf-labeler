@@ -532,6 +532,22 @@ def logs_for_day(day: date) -> list[dict]:
     return [row_to_log(r) for r in rows]
 
 
+@app.get("/api/summary")
+def month_summary(month: str = Query(pattern=r"^\d{4}-\d{2}$")):
+    """Havi összesítő: kiolvasztások, matricák, selejt és lezárások, termékenként is."""
+    with get_conn() as conn:
+        rows = conn.execute("SELECT product_name_snapshot AS name, quantity, waste_qty, status FROM thaw_logs WHERE removed_at LIKE ?",
+                            (month + "-%",)).fetchall()
+    per: dict[str, dict] = {}
+    tot = {"events": 0, "labels": 0, "waste": 0, "used": 0, "discarded": 0, "open": 0}
+    for r in rows:
+        p = per.setdefault(r["name"], {"name": r["name"], "events": 0, "labels": 0, "waste": 0})
+        p["events"] += 1; p["labels"] += r["quantity"] or 0; p["waste"] += r["waste_qty"] or 0
+        tot["events"] += 1; tot["labels"] += r["quantity"] or 0; tot["waste"] += r["waste_qty"] or 0
+        tot[r["status"] if r["status"] in ("used", "discarded") else "open"] += 1
+    return {"month": month, **tot, "products": sorted(per.values(), key=lambda x: -x["events"])}
+
+
 # ---------------------------------------------------------------------------
 # Dokumentumok
 # ---------------------------------------------------------------------------
