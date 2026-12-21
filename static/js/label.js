@@ -1,13 +1,13 @@
 // Matrica kirajzolása <canvas>-ra: 203 DPI = 8 pont/mm, 1 bites fekete-fehér.
 //
-// Elrendezés logóval:          Logó nélkül:
-//   +-----------+-------+        +-------------------+
-//   |    #4     | (róka)|        |        #4         |
-//   +-----------+-------+        |  Fog: …  15:00    |
-//   |  Fog: 2026.12.31. 15:00 |  +-------------------+
+// Elrendezés:
+//   +-----------+-------+
+//   |    #4     | (róka)|
+//   +-----------+-------+
+//   |  Fog: 2026.12.31. 15:00 |
 //   +-------------------+
 // A logó halvány pontmintával (Bayer dithering) készül, mert a hőnyomtató
-// szürkét nem tud – a „halványság” a pontok sűrűsége.
+// szürkét nem tud – a halványság a pontok sűrűsége (fix, nincs rá beállítás).
 
 export const DPMM = 8;
 export const HEAD_PX = 384;
@@ -20,12 +20,16 @@ const BAYER8 = [
   [15, 47, 7, 39, 13, 45, 5, 37], [63, 31, 55, 23, 61, 29, 53, 21],
 ];
 
+// A logó mindig rákerül a matricára: halványan, de felismerhetően.
+const LOGO_URL = "/static/img/fox.png";
+const LOGO_STRENGTH = 0.45;   // a fekete részek ennyi %-a lesz pont → halvány, de kivehető
+const LOGO_SIZE = 0.96;       // a felső sáv magasságának ennyi része
+
 let logoImg = null;
 
-export async function loadLogo(hasLogo) {
-  if (hasLogo !== "1") { logoImg = null; return; }
+export async function loadLogo() {
   const img = new Image();
-  img.src = `/api/logo?t=${Date.now()}`;
+  img.src = LOGO_URL;
   try { await img.decode(); logoImg = img; } catch { logoImg = null; }
 }
 
@@ -95,7 +99,7 @@ export function renderLabel(canvas, lines, s) {
   const txt = (lines || []).map((l) => String(l ?? "").trim()).filter(Boolean).slice(0, 4);
   const m = Math.round(Math.min(w, h) * 0.06) + 2;          // margó
   const inner = { x: m, y: m, w: w - 2 * m, h: h - 2 * m };
-  const withLogo = !!logoImg && s.watermark_enabled === "1";
+  const withLogo = !!logoImg;
 
   if (txt.length || withLogo) {
     const rest = txt.slice(1);
@@ -104,16 +108,12 @@ export function renderLabel(canvas, lines, s) {
     const top = { x: inner.x, y: inner.y, w: inner.w, h: topH };
 
     if (withLogo) {
-      const sizePct = Math.max(30, Math.min(100, Number(s.watermark_size || 90))) / 100;
-      const strength = Math.max(0.03, Math.min(0.8, Number(s.watermark_strength || 35) / 100));
-      const logoH = topH * sizePct;
+      const logoH = topH * LOGO_SIZE;
       const logoW = Math.min(logoH * (logoImg.width / logoImg.height), inner.w * 0.42);
       const gap = Math.round(m * 0.8);
-      const leftLogo = s.logo_side === "left";
-      const logoBox = { x: leftLogo ? top.x : top.x + top.w - logoW, y: top.y + (topH - logoH) / 2, w: logoW, h: logoH };
-      drawDitheredLogo(ctx, logoBox, strength);
+      const logoBox = { x: top.x + top.w - logoW, y: top.y + (topH - logoH) / 2, w: logoW, h: logoH };
+      drawDitheredLogo(ctx, logoBox, LOGO_STRENGTH);
       top.w -= logoW + gap;
-      if (leftLogo) top.x += logoW + gap;
     }
     if (txt[0]) drawLine(ctx, txt[0], { ...top, h: top.h * 0.95 }, 800);
 

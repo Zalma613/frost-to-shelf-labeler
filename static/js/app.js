@@ -535,10 +535,7 @@ function settingsFromForm() {
   return out;
 }
 function drawSettingsPreview() {
-  const f = $("#settingsForm").elements;
   renderLabel($("#sCanvas"), SAMPLE, { ...state.settings, ...settingsFromForm() });
-  $("#wmStrengthVal").textContent = f.watermark_strength.value;
-  $("#wmSizeVal").textContent = f.watermark_size.value;
 }
 async function fillSettingsForm() {
   const f = $("#settingsForm"), s = state.settings;
@@ -555,8 +552,6 @@ async function fillSettingsForm() {
   f.elements.admin_pin.value = "";
   const size = `${s.label_width_mm}x${s.label_height_mm}`;
   f.elements.label_size.value = [...f.elements.label_size.options].some((o) => o.value === size) ? size : "custom";
-  $("#logoPreview").src = `/api/logo?t=${Date.now()}`;
-  $("#logoDelete").classList.toggle("hidden", s.logo_custom !== "1");
   const docs = await api("/api/documents").catch(() => ({ templates: [] }));
   $("#tplList").textContent = docs.templates.length ? `Feltöltve: ${docs.templates.join(", ")}` : "Még nincs saját sablon, addig az egyszerű alapsablon készül.";
   drawSettingsPreview();
@@ -580,26 +575,6 @@ $("#settingsForm").addEventListener("submit", async (e) => {
     toast("Beállítások mentve");
   } catch (err) { toast(err.message, "err"); }
 });
-async function uploadLogo(file) {
-  const fd = new FormData(); fd.append("file", file);
-  await api("/api/logo", { method: "POST", body: fd });
-}
-$("#logoFile").addEventListener("change", async (e) => {
-  const file = e.target.files[0]; if (!file) return;
-  try {
-    await uploadLogo(file);
-    state.settings = await api("/api/settings"); await loadLogo(state.settings.has_logo);
-    toast("Logó lecserélve"); fillSettingsForm();
-  } catch (err) { toast(err.message, "err"); }
-  e.target.value = "";
-});
-$("#logoDelete").addEventListener("click", async () => {
-  try {
-    await api("/api/logo", { method: "DELETE" });
-    state.settings = await api("/api/settings"); await loadLogo(state.settings.has_logo);
-    toast("Újra a róka-logó van a matricán"); fillSettingsForm();
-  } catch (err) { toast(err.message, "err"); }
-});
 $("#tplFile").addEventListener("change", async (e) => {
   const file = e.target.files[0]; if (!file) return;
   const fd = new FormData(); fd.append("file", file);
@@ -616,7 +591,7 @@ $("#tplFile").addEventListener("change", async (e) => {
 (async function init() {
   try {
     state.settings = await api("/api/settings");
-    await loadLogo(state.settings.has_logo);
+    await loadLogo();
     await loadProducts();
   } catch (e) { toast(`A szerver nem érhető el: ${e.message}`, "err"); }
   updatePrinterBtn();

@@ -115,7 +115,6 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "data" / "t.db")
     monkeypatch.setattr(documents, "BASE_DIR", tmp_path)
     from app import main
-    monkeypatch.setattr(main, "LOGO_PATH", tmp_path / "data" / "logo.png")
     with TestClient(main.app) as c:
         yield c
 

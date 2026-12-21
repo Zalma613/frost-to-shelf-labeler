@@ -23,8 +23,6 @@ async def lifespan(_app):
 
 app = FastAPI(title="Fresh Corner kiolvasztás", version="1.0.0", lifespan=lifespan)
 STATIC_DIR = BASE_DIR / "static"
-LOGO_PATH = DATA_DIR / "logo.png"              # feltöltött saját logó
-DEFAULT_LOGO = STATIC_DIR / "img" / "fox.png"  # beépített róka-logó
 SAFE_NAME = re.compile(r"^[A-Za-z0-9_\-]{1,60}$")
 
 
@@ -157,8 +155,7 @@ class SettingsIn(BaseModel):
 PUBLIC_SETTING_KEYS = {
     "label_width_mm", "label_height_mm", "print_mode", "serial_port", "ble_name", "print_density",
     "label_rotate_180", "label_pad_to_head", "allow_learning_without_pin",
-    "watermark_enabled", "watermark_strength", "watermark_size", "seq_reset",
-    "time_rounding", "logo_side",
+    "seq_reset", "time_rounding",
 }
 
 
@@ -399,8 +396,6 @@ def read_settings():
         s = get_settings(conn)
     out = {k: v for k, v in s.items() if k in PUBLIC_SETTING_KEYS}
     out["admin_pin_set"] = "1" if s.get("admin_pin") else "0"
-    out["has_logo"] = "1" if (LOGO_PATH.exists() or DEFAULT_LOGO.exists()) else "0"
-    out["logo_custom"] = "1" if LOGO_PATH.exists() else "0"
     return out
 
 
@@ -422,38 +417,6 @@ def write_settings(data: SettingsIn):
 
 @app.post("/api/admin/check", dependencies=[Depends(require_admin)])
 def admin_check():
-    return {"ok": True}
-
-
-@app.get("/api/logo")
-def get_logo():
-    path = LOGO_PATH if LOGO_PATH.exists() else DEFAULT_LOGO
-    if not path.exists():
-        raise HTTPException(404, "Nincs logó.")
-    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "no-cache"})
-
-
-@app.post("/api/logo", dependencies=[Depends(require_admin)])
-async def upload_logo(file: UploadFile = File(...)):
-    from PIL import Image
-    import io
-    content = await file.read()
-    if len(content) > 5 * 1024 * 1024:
-        raise HTTPException(400, "Túl nagy kép (max 5 MB).")
-    try:
-        img = Image.open(io.BytesIO(content))
-        img.load()
-    except Exception:
-        raise HTTPException(400, "Nem olvasható kép. PNG vagy JPG legyen.")
-    img.thumbnail((800, 800))
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    img.convert("RGBA").save(LOGO_PATH, "PNG")
-    return {"ok": True}
-
-
-@app.delete("/api/logo", dependencies=[Depends(require_admin)])
-def delete_logo():
-    LOGO_PATH.unlink(missing_ok=True)
     return {"ok": True}
 
 

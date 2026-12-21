@@ -56,7 +56,6 @@ CREATE TABLE IF NOT EXISTS settings (
 DEFAULT_SETTINGS: dict[str, str] = {
     "seq_reset": "never",             # never | daily | monthly – mikor induljon újra 1-től a sorszám (termékenként)
     "time_rounding": "safe",          # safe | nearest | minute – időpontok kerekítése egész órára
-    "logo_side": "right",             # right | left – a logó a matricán a sorszám melletti oldalon
     "label_width_mm": "40",
     "label_height_mm": "20",
     "print_mode": "bluetooth",        # bluetooth | usb | ble_server | none
@@ -67,9 +66,6 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "label_pad_to_head": "0",         # keskenyebb címkénél középre igazítás a 384 px-es fejen
     "admin_pin": "",
     "allow_learning_without_pin": "1",
-    "watermark_enabled": "1",
-    "watermark_strength": "35",       # 3..80 (%) – a logó pontjainak sűrűsége (halványság)
-    "watermark_size": "90",           # a logónak jutó hely %-a
 }
 
 SEED_PRODUCTS = [

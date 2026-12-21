@@ -263,7 +263,6 @@ legend { float: left; width: 100%; padding: 0; font: 700 1.1rem var(--font-displ
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .form-grid > legend, .form-grid .full { grid-column: 1 / -1; }
 @media (max-width: 600px) { .form-grid { grid-template-columns: 1fr; } }
-.logo-preview { height: 52px; width: auto; max-width: 120px; border-radius: 8px; border: 1px solid var(--line); background: #fff; padding: 4px; object-fit: contain; }
 .sticky-save { position: sticky; bottom: 0; padding: 12px 0 max(12px, env(safe-area-inset-bottom)); background: linear-gradient(180deg, rgba(245,247,249,0), var(--paper) 35%); }
 
 /* kapcsoló */
