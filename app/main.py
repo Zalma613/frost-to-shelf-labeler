@@ -735,6 +735,15 @@ def connect_info(request: Request):
     return {"urls": [f"{request.url.scheme}://{ip}:{port}" for ip in netinfo.local_ips()]}
 
 
+@app.get("/api/cert")
+def download_cert():
+    """A (nyilvános) önaláírt tanúsítvány letöltése, hogy a telefon megbízhatónak jelölhesse. A kulcs sosem szolgálható ki."""
+    p = BASE_DIR / "certs" / "cert.pem"
+    if not p.exists():
+        raise HTTPException(404, "Nincs tanúsítvány (a szerver HTTP-n fut).")
+    return FileResponse(p, media_type="application/x-x509-ca-cert", filename="frost-to-shelf.crt")
+
+
 @app.get("/api/version")
 def version():
     return {"version": APP_VERSION}

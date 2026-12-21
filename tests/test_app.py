@@ -725,3 +725,28 @@ def test_connect_info_lists_lan_urls(client, monkeypatch):
     assert r.status_code == 200
     assert r.json()["urls"] == ["http://192.168.1.20:80"] or r.json()["urls"][0].startswith("http://192.168.1.20:")
     assert (BASE_STATIC := __import__("pathlib").Path(__file__).resolve().parent.parent / "static" / "vendor" / "qrcode.mjs").exists()
+
+
+def test_ensure_cert_generates_and_regenerates_on_new_ip(tmp_path, monkeypatch):
+    from app import certs
+    monkeypatch.setattr(certs, "CERT_DIR", tmp_path / "certs")
+    monkeypatch.setattr(certs, "local_ips", lambda: ["192.168.1.20"])
+    cert, key = certs.ensure_cert()
+    first = open(cert, "rb").read()
+    assert b"BEGIN CERTIFICATE" in first and b"PRIVATE KEY" in open(key, "rb").read()
+    certs.ensure_cert()
+    assert open(cert, "rb").read() == first                      # változatlan címeknél marad
+    monkeypatch.setattr(certs, "local_ips", lambda: ["192.168.1.20", "10.0.0.5"])
+    certs.ensure_cert()
+    assert open(cert, "rb").read() != first                      # új IP-cím: újragenerálja
+    assert certs.cert_is_current(["localhost", "10.0.0.5"])
+
+
+def test_cert_download_serves_only_public_cert(client, tmp_path, monkeypatch):
+    from app import main, certs
+    monkeypatch.setattr(main, "BASE_DIR", tmp_path)
+    assert client.get("/api/cert").status_code == 404
+    monkeypatch.setattr(certs, "CERT_DIR", tmp_path / "certs")
+    certs.make_cert(["localhost"])
+    r = client.get("/api/cert")
+    assert r.status_code == 200 and b"BEGIN CERTIFICATE" in r.content and b"PRIVATE" not in r.content

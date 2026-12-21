@@ -883,6 +883,8 @@ async function loadConnectQr() {
     for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) g.fillRect(off + c * scale, off + r * scale, scale, scale);
     cv.classList.remove("hidden");
     txt.textContent = urls.join("  ·  ");
+    $("#qrHttp").classList.toggle("hidden", urls[0].startsWith("https:"));
+    $("#certLink").classList.toggle("hidden", !urls[0].startsWith("https:"));
   } catch { cv.classList.add("hidden"); txt.textContent = "A cím most nem érhető el."; }
 }
 async function fillSettingsForm() {

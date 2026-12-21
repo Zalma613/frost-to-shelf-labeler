@@ -287,7 +287,9 @@
         <h3 id="connectTitle">Megnyitás telefonon</h3>
         <canvas id="qrCanvas" class="qr hidden" width="200" height="200" role="img" aria-label="QR-kód a szerver címével"></canvas>
         <p id="qrUrl" class="muted">Cím keresése…</p>
-        <p class="muted">A telefon ugyanarra a Wi-Fi-re csatlakozzon, mint ez a gép.</p>
+        <p class="muted">A telefon ugyanarra a Wi-Fi-re csatlakozzon, mint ez a gép. Az első megnyitáskor a böngésző figyelmeztet: <b>Speciális → Tovább</b> (egyszeri).</p>
+        <p id="qrHttp" class="muted hidden">⚠ A szerver sima HTTP-n fut: telefonon a kamera és a Bluetooth nem működik. Indítsd újra HTTPS-sel (alap: <code>python run.py</code>).</p>
+        <a id="certLink" class="btn btn-quiet btn-sm hidden" href="/api/cert" download>Tanúsítvány letöltése</a>
       </section>
     </div>
   </section>

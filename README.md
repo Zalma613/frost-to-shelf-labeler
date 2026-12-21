@@ -29,7 +29,7 @@ Python 3.11 vagy újabb kell.
 ### Windows
 1. Telepítsd a Pythont a [python.org](https://www.python.org/downloads/) oldalról, és pipáld be az „Add to PATH” opciót.
 2. Kattints duplán a `start_windows.bat` fájlra. Első indításkor magától telepíti a szükséges csomagokat.
-3. Nyisd meg a böngészőben: http://localhost:8000
+3. Nyisd meg a böngészőben: https://localhost:8000 (az első alkalommal figyelmeztet: Speciális → Tovább)
 
 ### Linux / Raspberry Pi
 ```sh
@@ -43,23 +43,20 @@ pkg install python python-pillow python-lxml rust
 pip install -r requirements.txt
 python run.py
 ```
-Ezután a tablet Chrome böngészőjében nyisd meg a `http://localhost:8000` címet. Localhoston a kamera és a Web Bluetooth HTTPS nélkül is működik.
+Ezután a tablet Chrome böngészőjében nyisd meg a `https://localhost:8000` címet (első alkalommal: Speciális → Tovább). Ha csak a tableten használod, `python run.py --host 127.0.0.1` sima HTTP-n indul, ott a kamera és a Web Bluetooth localhoston HTTPS nélkül is működik.
 > Megjegyzés: Termuxon a `pydantic-core` és a `cryptography` fordítása hosszú lehet. Ha gond van vele, egy kis Windows/Linux gép egyszerűbb és stabilabb megoldás.
 
 ### Hálózat és biztonság
 - A szerver alapból a **teljes helyi hálózaton** elérhető (`0.0.0.0`). Aki eléri a gépet, az eléri az alkalmazást is.
 - Ha csak ugyanazon a gépen használod, indítsd így: `python run.py --host 127.0.0.1`.
-- Tableten, másik gépről érve használd a `--https` kapcsolót (lásd lent, `make_cert.py`).
+- Tableten, telefonon, másik gépről érve HTTPS kell (alapból az, lásd lent).
 - **Vezetői PIN:** első indításkor kötelező beállítani (legalább 4 számjegy), ezt a szerver is érvényesíti: amíg nincs PIN, a vezetői végpontok 403-at adnak, és csak a PIN megadása engedett. A PIN hash-elve tárolódik, 5 hibás próba után az IP-t 60 mp-re zárolja (majd duplázódva, legfeljebb 15 percre). A Beállításokban kikapcsolható.
 - PIN kell: termékek módosítása/törlése, beállítások, havi napló letöltése és újraépítése, egyedi matrica nyomtatása.
 
-### HTTPS (ha a tablet egy másik gépen futó szervert ér el)
-A kamera és a Web Bluetooth csak HTTPS-en vagy `localhost` címen működik.
-```sh
-python make_cert.py          # önaláírt tanúsítvány a gép IP-címeire
-python run.py --https
-```
-Az első megnyitáskor a böngésző figyelmeztet. A „Speciális → Tovább” gombbal mehetsz tovább.
+### HTTPS (alapértelmezett)
+A kamera és a Web Bluetooth telefonon csak HTTPS-en vagy `localhost` címen működik, ezért a `python run.py` **alapból HTTPS-en indul**, és az önaláírt tanúsítványt magától létrehozza a `certs/` mappában (a gép mostani IP-címeire). Ha a gép új IP-címet kap, a következő indításkor újragenerálja. Kézzel: `python make_cert.py`. Sima HTTP: `python run.py --http`; ha a szervert csak ezen a gépen használod (`--host 127.0.0.1`), HTTP az alap.
+
+**Egyszeri lépés telefononként:** az első megnyitáskor a böngésző figyelmeztet (önaláírt tanúsítvány), koppints a **Speciális → Tovább a (cím) oldalra** gombra. A kamera és a Bluetooth ezután működik. Ha a figyelmeztetést véglegesen el akarod tüntetni, a Beállítások → „Megnyitás telefonon” alatt letöltheted a tanúsítványt (`/api/cert`), és telepítheted: Android: Beállítások → Biztonság → Titkosítás és hitelesítő adatok → Tanúsítvány telepítése → CA-tanúsítvány; iPhone: megnyitás után Beállítások → Letöltött profil → Telepítés, majd Beállítások → Általános → Névjegy → Tanúsítványbizalmi beállítások → bekapcsolás. Csak a nyilvános tanúsítvány tölthető le, a kulcs nem.
 
 ## Megnyitás telefonról (QR)
 
