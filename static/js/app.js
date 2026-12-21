@@ -233,8 +233,8 @@ async function openConfirm(product, { barcode = null, factoryExpiry = null } = {
   $("#cSeq").textContent = `#${preview.thaw_code}`;
   $("#cNameInput").value = product.name; $("#cNameInput").classList.add("hidden");
   $("#cRemoved").textContent = fmtShort(preview.removed_at);
-  $("#cThawed").textContent = fmtShort(preview.thawed_at);
-  $("#cConsume").textContent = fmtShort(preview.consume_until);
+  $("#cThawed").textContent = fmtShort(preview.label_thawed_at || preview.thawed_at);
+  $("#cConsume").textContent = fmtShort(preview.label_consume_until || preview.consume_until);
   $("#cExpiry").value = factoryExpiry || "";
   $("#cExpReq").classList.toggle("hidden", !product.require_factory_expiry);
   $("#cQty").textContent = "1"; $("#cQty").dataset.v = "1";
@@ -465,12 +465,12 @@ function dueState(iso) {
   if (mins <= 180) return { cls: "soon", text: mins >= 60 ? `${Math.floor(mins / 60)} ó ${mins % 60} p` : `${mins} perc` };
   return null;
 }
-const logRow = (l) => { const ds = dueState(l.consume_until); return `
+const logRow = (l) => { const due = l.label_consume_until || l.consume_until, ds = dueState(due); return `
       <div class="row${ds ? ` due-${ds.cls}` : ""}">
         <span class="code">#${esc(l.thaw_code)}</span>
         <span class="grow"><b>${esc(l.product_name)}${l.quantity > 1 ? `<span class="badge">${l.quantity} db</span>` : ""}</b>
-          <span class="meta">Kivéve ${fmtShort(l.removed_at)} · kiolvad ${fmtShort(l.thawed_at)}</span><br>
-          <span class="meta">Fogy.: <span class="due-txt">${fmtFull(l.consume_until)}</span>${ds ? `<span class="due-chip ${ds.cls}">${ds.text}</span>` : ""}${l.factory_expiry ? ` · gyári: ${esc(l.factory_expiry.replaceAll("-", "."))}.` : ""}</span></span>
+          <span class="meta">Kivéve ${fmtShort(l.removed_at)} · kiolvad ${fmtShort(l.label_thawed_at || l.thawed_at)}</span><br>
+          <span class="meta">Fogy.: <span class="due-txt">${fmtFull(due)}</span>${ds ? `<span class="due-chip ${ds.cls}">${ds.text}</span>` : ""}${l.factory_expiry ? ` · gyári: ${esc(l.factory_expiry.replaceAll("-", "."))}.` : ""}</span></span>
         <button type="button" class="icon-btn" data-reprint="${l.id}" aria-label="Újranyomtatás: ${esc(l.product_name)} #${esc(l.thaw_code)}"><svg class="ico"><use href="#i-print"/></svg></button>
       </div>`; };
 async function loadToday() {

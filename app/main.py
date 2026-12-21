@@ -235,22 +235,24 @@ def parse_barcode(data: BarcodeIn):
 
 
 def _timed(conn, p: dict):
-    """Kivétel most + kiszámolt idők, a beállított kerekítéssel."""
+    """Kivétel most + a valódi idők (ezek kerülnek a naplóba) + a matricán szereplő, kerekített idők."""
     removed = logic.now()
     thawed, consume = logic.compute_times(p, removed)
     mode = get_settings(conn).get("time_rounding") or "safe"
-    return logic.round_times(removed, thawed, consume, mode)
+    l_thawed, l_consume = logic.label_times(thawed, consume, mode)
+    return removed, thawed, consume, l_thawed, l_consume
 
 
 @app.post("/api/thaw/preview")
 def thaw_preview(data: PreviewIn):
     with get_conn() as conn:
         p = _get_product(conn, data.product_id)
-        removed, thawed, consume = _timed(conn, p)
+        removed, thawed, consume, l_thawed, l_consume = _timed(conn, p)
         code = str(p["seq_next"])
     rec = {"thaw_code": code, "product_name": p["name"], "category": p["category"],
            "removed_at": removed.isoformat(), "thawed_at": thawed.isoformat(),
-           "consume_until": consume.isoformat(), "quantity": 1}
+           "consume_until": consume.isoformat(), "label_thawed_at": l_thawed.isoformat(),
+           "label_consume_until": l_consume.isoformat(), "quantity": 1}
     with get_conn() as conn:
         tpl = p.get("custom_label_text") or get_settings(conn).get("label_template")
     return {**rec, "label_lines": logic.build_label_lines(rec, tpl), "product": p}
@@ -262,7 +264,7 @@ def thaw(data: ThawIn):
         p = _get_product(conn, data.product_id)
         if p["require_factory_expiry"] and not data.factory_expiry:
             raise HTTPException(400, "Ennél a terméknél kötelező megadni a gyári lejáratot.")
-        removed, thawed, consume = _timed(conn, p)
+        removed, thawed, consume, l_thawed, l_consume = _timed(conn, p)
         name = (data.name_override or "").strip() or p["name"]
         conn.execute("BEGIN IMMEDIATE")
         try:
@@ -273,7 +275,8 @@ def thaw(data: ThawIn):
                    "barcode": data.barcode or p["barcode"], "template_name": p["template_name"],
                    "factory_expiry": data.factory_expiry.isoformat() if data.factory_expiry else None,
                    "removed_at": removed.isoformat(), "thawed_at": thawed.isoformat(),
-                   "consume_until": consume.isoformat(), "quantity": data.quantity}
+                   "consume_until": consume.isoformat(), "label_thawed_at": l_thawed.isoformat(),
+                   "label_consume_until": l_consume.isoformat(), "quantity": data.quantity}
             if data.label_lines and any(l.strip() for l in data.label_lines):
                 lines = [l.strip() for l in data.label_lines if l.strip()][:4]
                 if data.preview_code and data.preview_code != code:
@@ -284,10 +287,12 @@ def thaw(data: ThawIn):
                 lines = logic.build_label_lines(rec, p.get("custom_label_text") or get_settings(conn).get("label_template"))
             cur = conn.execute(
                 "INSERT INTO thaw_logs(thaw_code, product_id, product_name_snapshot, category_snapshot, barcode,"
-                " template_name, factory_expiry, removed_at, thawed_at, consume_until, quantity, label_text)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                " template_name, factory_expiry, removed_at, thawed_at, consume_until, quantity, label_text,"
+                " label_thawed_at, label_consume_until)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (code, p["id"], name, p["category"], rec["barcode"], p["template_name"], rec["factory_expiry"],
-                 rec["removed_at"], rec["thawed_at"], rec["consume_until"], data.quantity, "\n".join(lines)))
+                 rec["removed_at"], rec["thawed_at"], rec["consume_until"], data.quantity, "\n".join(lines),
+                 rec["label_thawed_at"], rec["label_consume_until"]))
             conn.execute("COMMIT")
         except Exception:
             conn.execute("ROLLBACK")

@@ -41,31 +41,26 @@ def compute_times(product: dict, removed_at: datetime) -> tuple[datetime, dateti
     return thawed_at, consume_until
 
 
-ROUNDING_MODES = ("safe", "nearest", "minute")
+ROUNDING_MODES = ("safe", "minute")
 
 
 def round_hour(dt: datetime, how: str) -> datetime:
-    """Egész órára kerekít: 'nearest' (legközelebbi), 'floor' (lefelé), 'ceil' (felfelé)."""
+    """Egész órára kerekít: 'floor' (lefelé) vagy 'ceil' (felfelé)."""
     base = dt.replace(minute=0, second=0, microsecond=0)
-    if how == "floor" or (how == "nearest" and dt.minute < 30):
-        return base
-    if how == "ceil" and dt == base:
+    if how == "floor" or dt == base:
         return base
     return add_real_time(base, timedelta(hours=1))
 
 
-def round_times(removed: datetime, thawed: datetime, consume: datetime, mode: str):
-    """Kerekítés a beállítás szerint.
+def label_times(thawed: datetime, consume: datetime, mode: str) -> tuple[datetime, datetime]:
+    """A MATRICÁN szereplő idők (a napló mindig a valódi időt tárolja).
     - minute: nincs kerekítés
-    - nearest: mindhárom a legközelebbi egész órára
-    - safe (alapértelmezett): kivétel a legközelebbi órára, a kiolvadás felfelé
-      (előbb ne kerüljön pultra), a fogyaszthatóság LEFELÉ – így a matricán soha
-      nem szerepel későbbi időpont, mint a valódi határidő."""
+    - safe (alapértelmezett): a kiolvadás felfelé (előbb ne kerüljön pultra), a fogyaszthatóság
+      lefelé kerekedik, így a matricán soha nem áll későbbi határidő a valódinál.
+    Garancia minden módban: label_consume <= consume és label_thawed >= thawed."""
     if mode == "minute":
-        return removed, thawed, consume
-    if mode == "nearest":
-        return round_hour(removed, "nearest"), round_hour(thawed, "nearest"), round_hour(consume, "nearest")
-    return round_hour(removed, "nearest"), round_hour(thawed, "ceil"), round_hour(consume, "floor")
+        return thawed, consume
+    return round_hour(thawed, "ceil"), round_hour(consume, "floor")
 
 
 SEQ_RESET_MODES = ("never", "daily", "monthly")
@@ -235,7 +230,7 @@ def find_product(products: list[dict], lookup_codes: list[str]) -> dict | None:
 # Matrica szöveg
 # ---------------------------------------------------------------------------
 
-DEFAULT_LABEL_TEMPLATE = "#{kod}\nFogyasztható / Consume by\n{fog}"
+DEFAULT_LABEL_TEMPLATE = "#{kod} {nev}\nFogyasztható / Consume by\n{fog}"
 
 
 def label_fields(rec: dict) -> dict[str, str]:
@@ -257,8 +252,8 @@ def label_fields(rec: dict) -> dict[str, str]:
         "kod": rec.get("thaw_code", ""),
         "nev": rec.get("product_name", ""),
         "kategoria": rec.get("category", "") or "",
-        "fog": dt(rec.get("consume_until")),
-        "kiolv": dt(rec.get("thawed_at")),
+        "fog": dt(rec.get("label_consume_until") or rec.get("consume_until")),
+        "kiolv": dt(rec.get("label_thawed_at") or rec.get("thawed_at")),
         "kivet": dt(rec.get("removed_at")),
         "gyari": d(rec.get("factory_expiry")),
         "db": str(rec.get("quantity", 1)),

@@ -55,7 +55,7 @@ CREATE TABLE IF NOT EXISTS settings (
 
 DEFAULT_SETTINGS: dict[str, str] = {
     "seq_reset": "never",             # never | daily | monthly – mikor induljon újra 1-től a sorszám (termékenként)
-    "time_rounding": "safe",          # safe | nearest | minute – időpontok kerekítése egész órára
+    "time_rounding": "safe",          # safe | minute – a matricán szereplő idők kerekítése egész órára
     "label_template": "",             # üres = alapsablon; a termék saját matricaszövege ezt felülírja
     "label_width_mm": "40",
     "label_height_mm": "20",
@@ -104,6 +104,7 @@ def init_db() -> None:
             conn.execute("ALTER TABLE products ADD COLUMN seq_last INTEGER NOT NULL DEFAULT 0")
         if "seq_period" not in cols:
             conn.execute("ALTER TABLE products ADD COLUMN seq_period TEXT NOT NULL DEFAULT ''")
+        _migrate(conn)
         for k, v in DEFAULT_SETTINGS.items():
             conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (k, v))
         if conn.execute("SELECT COUNT(*) FROM products").fetchone()[0] == 0:
@@ -113,6 +114,25 @@ def init_db() -> None:
                     " shelf_life_base, is_quick_button, sort_order) VALUES (?,?,?,?,?,?,?,?)",
                     (name, cat, th, d, h, base, quick, i),
                 )
+
+
+# Új oszlopok a thaw_logs táblában (régi sorok változatlanok maradnak)
+LOG_COLUMNS = {
+    "label_thawed_at": "TEXT",
+    "label_consume_until": "TEXT",
+    "label_edited": "INTEGER NOT NULL DEFAULT 0",
+    "status": "TEXT NOT NULL DEFAULT 'open'",
+    "closed_at": "TEXT",
+}
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(thaw_logs)")}
+    for name, ddl in LOG_COLUMNS.items():
+        if name not in cols:
+            conn.execute(f"ALTER TABLE thaw_logs ADD COLUMN {name} {ddl}")
+    # a „nearest” kerekítés megszűnt (a fogyaszthatóságot felfelé is kerekítette)
+    conn.execute("UPDATE settings SET value = 'safe' WHERE key = 'time_rounding' AND value = 'nearest'")
 
 
 def get_settings(conn: sqlite3.Connection) -> dict[str, str]:

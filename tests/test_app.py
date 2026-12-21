@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 from docx import Document
@@ -35,18 +35,25 @@ def test_dst_uses_real_hours():
     assert (t.hour, t.minute) == (10, 0)
 
 
-def test_round_times():
-    r = datetime(2026, 12, 21, 9, 40, tzinfo=TZ)        # kivétel 9:40
-    t = datetime(2026, 12, 21, 17, 40, tzinfo=TZ)
-    c = datetime(2026, 12, 31, 17, 40, tzinfo=TZ)
-    rr, tt, cc = logic.round_times(r, t, c, "safe")
-    assert (rr.hour, tt.hour, cc.hour) == (10, 18, 17)   # fogyasztható LEFELÉ: sosem később a valódinál
-    rr, tt, cc = logic.round_times(r, t, c, "nearest")
-    assert (rr.hour, tt.hour, cc.hour) == (10, 18, 18)
-    assert logic.round_times(r, t, c, "minute") == (r, t, c)
-    exact = datetime(2026, 12, 21, 18, 0, tzinfo=TZ)
-    assert logic.round_hour(exact, "ceil") == exact
-    assert logic.round_hour(datetime(2026, 12, 31, 23, 45, tzinfo=TZ), "nearest") == datetime(2027, 1, 1, 0, 0, tzinfo=TZ)
+def test_label_times_guarantee():
+    for minute in range(0, 60):
+        thawed = datetime(2026, 12, 21, 17, minute, tzinfo=TZ)
+        consume = datetime(2026, 12, 31, 17, (minute * 7) % 60, tzinfo=TZ)
+        lt, lc = logic.label_times(thawed, consume, "safe")
+        assert lc <= consume and lt >= thawed
+        assert lt.minute == 0 and lc.minute == 0
+        assert logic.label_times(thawed, consume, "minute") == (thawed, consume)
+
+
+def test_label_times_dst_day():
+    # 2026.10.25. 03:00 -> 02:00 (óraátállítás ősszel): a garancia ilyenkor is teljesül
+    start = datetime(2026, 10, 25, 0, 40, tzinfo=TZ)
+    for hours in range(0, 6):
+        c = logic.add_real_time(start, timedelta(hours=hours, minutes=25))
+        t = logic.add_real_time(start, timedelta(hours=hours, minutes=5))
+        lt, lc = logic.label_times(t, c, "safe")
+        utc = timezone.utc  # azonos tzinfo esetén a Python falióra szerint hasonlítana
+        assert lc.astimezone(utc) <= c.astimezone(utc) and lt.astimezone(utc) >= t.astimezone(utc)
 
 
 def test_next_seq():
@@ -85,7 +92,7 @@ def test_find_product_gtin_matches_ean13():
 
 def test_label_lines():
     rec = {"thaw_code": "4", "consume_until": "2026-12-31T15:20:00+01:00", "product_name": "Wrap"}
-    assert logic.build_label_lines(rec, None) == ["#4", "Fogyasztható / Consume by", "2026.12.31. 15:20"]
+    assert logic.build_label_lines(rec, None) == ["#4 Wrap", "Fogyasztható / Consume by", "2026.12.31. 15:20"]
     assert logic.build_label_lines(rec, "{nev} | #{kod} | {ismeretlen}") == ["Wrap", "#4", "{ismeretlen}"]
 
 
@@ -139,17 +146,17 @@ def test_full_flow(client, tmp_path):
 
     prev = client.post("/api/thaw/preview", json={"product_id": pid}).json()
     assert prev["thaw_code"] == "4"
-    assert prev["label_lines"][0] == "#4" and prev["label_lines"][2][:4] == "2026"
+    assert prev["label_lines"][0] == "#4 Csirkés wrap" and prev["label_lines"][2][:4] == "2026"
     # közben valaki más kiolvaszt -> a megerősítő kártyán szerkesztett „#4” „#5”-re javul,
     # de a dátumban lévő 4-esek nem változnak
     t0 = client.post("/api/thaw", json={"product_id": pid}).json()
     t1 = client.post("/api/thaw", json={"product_id": pid, "factory_expiry": "2027-01-15", "quantity": 2,
-                                        "label_lines": ["#4", "Fogyasztható / Consume by", "2027.04.14. 14:44"],
+                                        "label_lines": ["#4 Csirkés wrap", "Fogyasztható / Consume by", "2027.04.14. 14:44"],
                                         "preview_code": "4"}).json()
     t2 = client.post("/api/thaw", json={"product_id": pid}).json()
     assert t1["documents"]["errors"] == []
     assert [t0["log"]["thaw_code"], t1["log"]["thaw_code"], t2["log"]["thaw_code"]] == ["4", "5", "6"]
-    assert t1["label_lines"] == ["#5", "Fogyasztható / Consume by", "2027.04.14. 14:44"]
+    assert t1["label_lines"] == ["#5 Csirkés wrap", "Fogyasztható / Consume by", "2027.04.14. 14:44"]
     assert len(client.get("/api/logs/today").json()) == 3
     products = {p["id"]: p for p in client.get("/api/products").json()}
     assert products[pid]["seq_next"] == 7
@@ -157,9 +164,10 @@ def test_full_flow(client, tmp_path):
     other = next(p for p in products.values() if p["id"] != pid)
     assert other["seq_next"] == 1
     assert client.post("/api/thaw", json={"product_id": other["id"]}).json()["log"]["thaw_code"] == "1"
-    # egész órás idők (alapértelmezett „safe” kerekítés)
-    for key in ("removed_at", "thawed_at", "consume_until"):
+    # a matricán egész órás idők, a naplóban a valódi (nem kerekített) idők
+    for key in ("label_thawed_at", "label_consume_until"):
         assert datetime.fromisoformat(t1["log"][key]).minute == 0
+    assert datetime.fromisoformat(t1["log"]["consume_until"]) >= datetime.fromisoformat(t1["log"]["label_consume_until"])
 
     now = logic.now()
     xlsx = tmp_path / "output" / f"haccp_{now.year}_{now.month:02d}.xlsx"
@@ -206,3 +214,36 @@ def test_settings_validation(client):
     assert r.status_code == 400
     r = client.put("/api/settings", json={"values": {"print_density": "4", "label_width_mm": "40"}})
     assert r.status_code == 200 and r.json()["print_density"] == "4"
+
+
+def test_nearest_rounding_removed(client):
+    assert client.put("/api/settings", json={"values": {"time_rounding": "nearest"}}).status_code == 400
+
+
+def test_real_times_in_log_label_rounded(client, monkeypatch):
+    monkeypatch.setattr(logic, "now", lambda: datetime(2026, 12, 21, 7, 40, tzinfo=TZ))
+    pid = next(p["id"] for p in client.get("/api/products").json() if p["name"] == "Hotdog kifli")
+    log = client.post("/api/thaw", json={"product_id": pid}).json()
+    l = log["log"]
+    assert datetime.fromisoformat(l["removed_at"]).strftime("%H:%M") == "07:40"
+    assert datetime.fromisoformat(l["thawed_at"]).strftime("%H:%M") == "15:40"
+    assert datetime.fromisoformat(l["label_consume_until"]) <= datetime.fromisoformat(l["consume_until"])
+    assert "2026.12.31. 15:00" in log["label_lines"][-1]
+
+
+def test_old_db_migration(tmp_path, monkeypatch):
+    import sqlite3
+    monkeypatch.setattr(db, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "old.db")
+    c = sqlite3.connect(tmp_path / "old.db")
+    c.executescript(db.SCHEMA)
+    c.execute("INSERT INTO thaw_logs(thaw_code, product_name_snapshot, removed_at, thawed_at, consume_until)"
+              " VALUES ('1','Régi','2026-01-01T08:00:00+01:00','2026-01-01T16:00:00+01:00','2026-01-11T16:00:00+01:00')")
+    c.execute("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT)")
+    c.execute("INSERT INTO settings VALUES ('time_rounding','nearest')")
+    c.commit(); c.close()
+    db.init_db()
+    with db.get_conn() as conn:
+        row = dict(conn.execute("SELECT * FROM thaw_logs").fetchone())
+        assert row["status"] == "open" and row["label_edited"] == 0 and row["product_name_snapshot"] == "Régi"
+        assert db.get_settings(conn)["time_rounding"] == "safe"
