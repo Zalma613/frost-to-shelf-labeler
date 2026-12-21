@@ -32,7 +32,7 @@
   </button>
 </header>
 
-<button id="updateBar" type="button" class="update-bar hidden">Új verzió érhető el – koppints a frissítéshez</button>
+<button id="updateBar" type="button" class="update-bar hidden">Új verzió – koppints a frissítéshez</button>
 <div id="offlineBar" class="offline-bar hidden" role="alert">Nincs kapcsolat a szerverrel</div>
 
 <nav class="seg-nav" role="tablist" aria-label="Fő menü">
@@ -49,7 +49,6 @@
     <button id="scanBtn" type="button" class="scan-hero">
       <svg class="ico"><use href="#i-scan"/></svg>
       <span class="scan-title">Vonalkód beolvasása</span>
-      <span class="scan-sub">Kamerával vagy kézi olvasóval</span>
     </button>
     <form id="manualForm" class="manual" autocomplete="off">
       <input id="manualCode" class="input" inputmode="numeric" placeholder="Vonalkód kézzel" aria-label="Vonalkód kézzel">
@@ -82,7 +81,7 @@
     <div class="printer-stage">
       <div class="slot" aria-hidden="true"></div>
       <div class="sticker-wrap">
-        <canvas id="cCanvas" class="sticker" title="Koppints a szöveg átírásához"></canvas>
+        <canvas id="cCanvas" class="sticker"></canvas>
       </div>
       <p class="hint">Koppints a matricára a szerkesztéshez</p>
       <div id="cLinesEdit" class="lines-edit hidden">
@@ -105,7 +104,7 @@
       <label class="field">
         <span>Gyári lejárat <em id="cExpReq" class="req hidden">kötelező</em></span>
         <input id="cExpiry" type="date" class="input">
-        <small id="cExpWarn" class="muted hidden">A gyári lejáratot nem sikerült biztosan kiolvasni – ellenőrizd.</small>
+        <small id="cExpWarn" class="muted hidden">Ellenőrizd a gyári lejáratot.</small>
       </label>
     </div>
 
@@ -127,7 +126,7 @@
     <button type="button" class="back js-back"><svg class="ico"><use href="#i-back"/></svg>Vissza</button>
     <div class="panel">
       <h2>Új vonalkód</h2>
-      <p class="muted">Ismeretlen termék. Add meg az adatait, aztán mehet a kiolvasztás.</p>
+      <p class="muted">Ismeretlen termék.</p>
       <form id="learnForm" class="form-grid"></form>
     </div>
   </section>
@@ -137,7 +136,7 @@
     <button type="button" class="back js-back"><svg class="ico"><use href="#i-back"/></svg>Vissza</button>
     <div class="panel">
       <h2>Egyedi matrica</h2>
-      <p class="muted">Szabad szöveg, naplózás nélkül.</p>
+      <p class="muted">Naplózás nélkül.</p>
       <input id="xL1" class="input" maxlength="40" placeholder="1. sor">
       <input id="xL2" class="input" maxlength="40" placeholder="2. sor (nem kötelező)">
       <input id="xL3" class="input" maxlength="40" placeholder="3. sor (nem kötelező)">
@@ -213,10 +212,9 @@
             <legend>Idők</legend>
             <label class="field full"><span>Időpontok kerekítése</span>
               <select name="time_rounding" class="input">
-                <option value="safe">Egész órára – a kiolvadás felfelé, a fogyaszthatóság lefelé (ajánlott)</option>
+                <option value="safe">Egész órára (ajánlott)</option>
                 <option value="minute">Percre pontos</option>
               </select>
-              <small class="muted">Lefelé kerekítve a matricán nem lehet későbbi határidő a valódinál.</small>
             </label>
             <label class="field full"><span>Sorszám újrakezdése (termékenként)</span>
               <select name="seq_reset" class="input">
@@ -256,7 +254,7 @@
                 <option value="bluetooth">Bluetooth (telefon / tablet)</option>
                 <option value="usb">USB a szerver gépen</option>
                 <option value="ble_server">Bluetooth a szerver gépen</option>
-                <option value="a4">A4 matricalap (teszt, böngészőből)</option>
+                <option value="a4">A4 matricalap (teszt)</option>
                 <option value="none">Nincs nyomtatás</option>
               </select>
             </label>
@@ -285,8 +283,8 @@
         <h3 id="connectTitle">Megnyitás telefonon</h3>
         <canvas id="qrCanvas" class="qr hidden" width="200" height="200" role="img" aria-label="QR-kód a szerver címével"></canvas>
         <p id="qrUrl" class="muted">Cím keresése…</p>
-        <p class="muted">A telefon ugyanarra a Wi-Fi-re csatlakozzon, mint ez a gép. Az első megnyitáskor a böngésző figyelmeztet: <b>Speciális → Tovább</b> (egyszeri).</p>
-        <p id="qrHttp" class="muted hidden">⚠ A szerver sima HTTP-n fut: telefonon a kamera és a Bluetooth nem működik. Indítsd újra HTTPS-sel (alap: <code>python run.py</code>).</p>
+        <p class="muted">Ugyanarra a Wi-Fi-re csatlakozz. Figyelmeztetésnél: <b>Speciális → Tovább</b>.</p>
+        <p id="qrHttp" class="muted hidden">⚠ HTTP-n fut: telefonon nincs kamera és Bluetooth. Indítsd HTTPS-sel.</p>
         <a id="certLink" class="btn btn-quiet btn-sm hidden" href="/api/cert" download>Tanúsítvány letöltése</a>
       </section>
     </div>

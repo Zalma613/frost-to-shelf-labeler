@@ -29,7 +29,7 @@ async function checkVersion() {
   } catch { /* offline: a másik jelzés kezeli */ }
 }
 $("#updateBar").addEventListener("click", async () => {
-  if (isDirty() && (await ask({ title: "Mentetlen munka", text: "Frissítéskor elvesznek a mentetlen módosítások.", buttons: ["Maradok", "Frissítek"], kind: "err", danger: 1, cancel: 0 })) !== 1) return;
+  if (isDirty() && (await ask({ title: "Mentetlen munka", text: "Elvesznek a mentetlen módosítások.", buttons: ["Maradok", "Frissítek"], kind: "err", danger: 1, cancel: 0 })) !== 1) return;
   location.reload();
 });
 setInterval(checkVersion, 5 * 60 * 1000);
@@ -457,7 +457,7 @@ $("#cSave").addEventListener("click", async () => {
   try { await ensurePrinterReady(); }
   catch (e) {
     const why = e.name === "NotFoundError" ? "Nincs nyomtató kiválasztva." : e.message;
-    const choice = await ask({ title: "A nyomtató nem érhető el", text: `${why} Mentsem nyomtatás nélkül? Később a Naplóból nyomtathatod.`, buttons: ["Mentés nyomtatás nélkül", "Mégse"], kind: "err" });
+    const choice = await ask({ title: "A nyomtató nem érhető el", text: `${why} Mentsem nyomtatás nélkül?`, buttons: ["Mentés nyomtatás nélkül", "Mégse"], kind: "err" });
     if (choice !== 0) return;
     skipPrint = true;
   }
