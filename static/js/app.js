@@ -282,23 +282,45 @@ $$("[data-qty]").forEach((b) => b.addEventListener("click", () => {
   setNum($("#cQty"), state.confirm.qty);
 }));
 
+/** Saját párbeszédablak a böngésző confirm() helyett. Visszaadja a választott gomb indexét. */
+function ask({ title, text, buttons, kind = "ok" }) {
+  return new Promise((resolve) => {
+    const d = document.createElement("dialog");
+    d.className = `modal ${kind}`;
+    d.innerHTML = `<svg class="ico modal-ico"><use href="${kind === "err" ? "#i-alert" : "#i-check"}"/></svg>
+      <h2>${esc(title)}</h2><p>${esc(text || "")}</p>
+      <div class="modal-actions">${buttons.map((b, i) => `<button type="button" class="btn ${i === 0 ? "btn-go" : "btn-quiet"}" data-i="${i}">${esc(b)}</button>`).join("")}</div>`;
+    let done = false;
+    const close = (i) => { if (done) return; done = true; d.close(); d.remove(); resolve(i); };
+    d.addEventListener("click", (e) => { const b = e.target.closest("[data-i]"); if (b) close(Number(b.dataset.i)); });
+    d.addEventListener("cancel", (e) => { e.preventDefault(); close(buttons.length - 1); });
+    document.body.appendChild(d);
+    d.showModal();
+    $("[data-i]", d).focus();
+  });
+}
+
 $("#cSave").addEventListener("click", async () => {
   const c = state.confirm, btn = $("#cSave");
   if (c.product.require_factory_expiry && !$("#cExpiry").value) {
     toast("Add meg a gyári lejáratot.", "err"); shake($("#cExpiry")); $("#cExpiry").focus(); return;
   }
+  let skipPrint = false;
   try { await ensurePrinterReady(); }
   catch (e) {
-    if (e.name === "NotFoundError") return;
-    if (!confirm(`${e.message}\n\nMentsem nyomtatás nélkül? Később a Naplóból nyomtathatod.`)) return;
+    const why = e.name === "NotFoundError" ? "Nincs nyomtató kiválasztva." : e.message;
+    const choice = await ask({ title: "A nyomtató nem érhető el", text: `${why} Mentsem nyomtatás nélkül? Később a Naplóból nyomtathatod.`, buttons: ["Mentés nyomtatás nélkül", "Mégse"], kind: "err" });
+    if (choice !== 0) return;
+    skipPrint = true;
   }
 
   btn.disabled = true;
   setBtnProgress(btn, 0.08, "Mentés…");
+  const expiry = $("#cExpiry").value || null;
   let res;
   try {
     res = await api("/api/thaw", { method: "POST", body: {
-      product_id: c.product.id, quantity: c.qty, factory_expiry: $("#cExpiry").value || null,
+      product_id: c.product.id, quantity: c.qty, factory_expiry: expiry,
       name_override: c.nameOverride, barcode: c.barcode,
       label_lines: c.edited ? c.labelLines : null, preview_code: c.preview.thaw_code,
     } });
@@ -310,22 +332,31 @@ $("#cSave").addEventListener("click", async () => {
   const stage = $("#view-confirm .printer-stage");
   stage.classList.remove("printing"); void stage.offsetWidth; stage.classList.add("printing");
 
-  let printed = false, printErr = null;
-  try {
-    setBtnProgress(btn, 0.15, "Nyomtatás…");
-    printed = await printLines(res.label_lines, c.qty, (p) => setBtnProgress(btn, 0.15 + p * 0.85, `Nyomtatás… ${Math.round(p * 100)}%`));
-  } catch (e) { printErr = e; }
-
   const docErr = res.documents?.errors?.length ? ` Napló: ${res.documents.errors.join(" ")}` : "";
-  if (printErr) {
-    toast(`#${res.log.thaw_code} mentve, de nem nyomtatott: ${printErr.message}${docErr}`, "err");
-  } else {
-    setBtnProgress(btn, 1, printed ? "Kinyomtatva" : "Mentve"); swapIcon(btn, "#i-check");
-    toast(`${res.log.product_name} #${res.log.thaw_code} ${printed ? "mentve és kinyomtatva" : "mentve"}.${docErr}`, docErr ? "err" : "ok");
-    if (!reduceMotion) await sleep(700);
+  const label = `${res.log.product_name} #${res.log.thaw_code}`;
+  let outcome;
+  for (;;) {                                   // hibánál újrapróbálható
+    let printed = false, printErr = null;
+    try {
+      setBtnProgress(btn, 0.15, "Nyomtatás…");
+      printed = skipPrint ? false : await printLines(res.label_lines, c.qty, (p) => setBtnProgress(btn, 0.15 + p * 0.85, `Nyomtatás… ${Math.round(p * 100)}%`));
+    } catch (e) { printErr = e; }
+    if (!printErr) {
+      setBtnProgress(btn, 1, printed ? "Elküldve" : "Mentve"); swapIcon(btn, "#i-check");
+      outcome = await ask({
+        title: printed ? "Nyomtatás elküldve" : "Mentve",
+        text: `${label}${printed ? "" : skipPrint ? " (nyomtatás nélkül, a Naplóból nyomtatható)" : " (a nyomtatás ki van kapcsolva)"}.${docErr}`,
+        buttons: ["Még egy ilyet", "Főmenü"], kind: docErr ? "err" : "ok" });
+      break;
+    }
+    const again = await ask({ title: "Mentve, de nem nyomtatott", text: `${label}: ${printErr.message}`, buttons: ["Újrapróbálom", "Főmenü"], kind: "err" });
+    if (again !== 0) { outcome = 1; break; }
   }
   await loadProducts();
-  show("home");
+  if (outcome === 0) {
+    const fresh = state.products.find((p) => p.id === c.product.id) || c.product;
+    await openConfirm(fresh, { barcode: c.barcode, factoryExpiry: expiry });
+  } else show("home");
 });
 
 // ---------------------------------------------------------------------------

@@ -503,3 +503,16 @@ h2 { font-weight: 800; font-size: 1.5rem; letter-spacing: -.02em; }
 @keyframes nudge { 0%, 100% { transform: none; } 50% { transform: scale(1.06); } }
 @media (prefers-reduced-motion: reduce) { .due-chip.soon { animation: none; } }
 textarea.input { padding: 12px 16px; resize: vertical; line-height: 1.4; }
+
+/* párbeszédablak */
+.modal { border: 2px solid var(--ink); border-radius: var(--r-lg); background: var(--surface); color: var(--ink); width: min(92vw, 420px); padding: 26px 22px 20px; text-align: center; box-shadow: 0 10px 0 var(--ink); animation: modalIn .28s var(--ease); }
+.modal::backdrop { background: rgba(0,0,0,.55); animation: fadeIn .2s ease-out; }
+.modal h2 { margin: 10px 0 6px; }
+.modal p { margin: 0 0 18px; color: var(--ink-2); }
+.modal-ico { width: 44px; height: 44px; padding: 10px; box-sizing: content-box; border-radius: 50%; background: var(--go); color: #fff; }
+.modal.err .modal-ico { background: var(--danger); }
+.modal.ok .check-path { stroke-dasharray: 24; stroke-dashoffset: 24; animation: draw .4s .15s var(--ease) forwards; }
+.modal-actions { display: flex; flex-direction: column; gap: 10px; }
+@keyframes modalIn { from { opacity: 0; transform: translateY(14px) scale(.96); } to { opacity: 1; transform: none; } }
+@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .modal, .modal::backdrop { animation: none; } }
