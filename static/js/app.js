@@ -870,7 +870,23 @@ function drawSettingsPreview() {
   renderLabel($("#sCanvas"), sampleLines(v.label_template), { ...state.settings, ...v });
 }
 $("#tplReset").addEventListener("click", () => { $("#settingsForm").elements.label_template.value = ""; drawSettingsPreview(); });
+async function loadConnectQr() {
+  const cv = $("#qrCanvas"), txt = $("#qrUrl");
+  try {
+    const { urls } = await api("/api/connect-info");
+    if (!urls.length) { cv.classList.add("hidden"); txt.textContent = "Nem sikerült megállapítani a gép hálózati címét."; return; }
+    const { default: qrcode } = await import("/static/vendor/qrcode.mjs");
+    const qr = qrcode(0, "M"); qr.addData(urls[0]); qr.make();
+    const n = qr.getModuleCount(), quiet = 4, scale = Math.floor(cv.width / (n + quiet * 2)), size = (n + quiet * 2) * scale;
+    const g = cv.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, cv.width, cv.height); g.fillStyle = "#000";
+    const off = Math.floor((cv.width - size) / 2) + quiet * scale;
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) g.fillRect(off + c * scale, off + r * scale, scale, scale);
+    cv.classList.remove("hidden");
+    txt.textContent = urls.join("  ·  ");
+  } catch { cv.classList.add("hidden"); txt.textContent = "A cím most nem érhető el."; }
+}
 async function fillSettingsForm() {
+  loadConnectQr();
   const f = $("#settingsForm"), s = state.settings;
   try {
     const ports = await api("/api/printer/ports");
