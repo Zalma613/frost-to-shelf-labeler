@@ -1,6 +1,7 @@
 """FastAPI alkalmazás: REST API + statikus frontend."""
 from __future__ import annotations
 
+import hmac
 import re
 import sqlite3
 from contextlib import asynccontextmanager
@@ -33,7 +34,7 @@ SAFE_NAME = re.compile(r"^[A-Za-z0-9_\-]{1,60}$")
 def require_admin(x_admin_pin: Optional[str] = Header(default=None)) -> None:
     with get_conn() as conn:
         pin = get_settings(conn).get("admin_pin") or ""
-    if pin and (x_admin_pin or "") != pin:
+    if pin and not hmac.compare_digest((x_admin_pin or "").encode(), pin.encode()):
         raise HTTPException(401, "Hibás vagy hiányzó Admin PIN.")
 
 
@@ -407,6 +408,20 @@ def write_settings(data: SettingsIn):
         raise HTTPException(400, "Érvénytelen sorszám-újrakezdési mód.")
     if "time_rounding" in vals and vals["time_rounding"] not in logic.ROUNDING_MODES:
         raise HTTPException(400, "Érvénytelen kerekítési mód.")
+    for k, lo, hi in (("print_density", 1, 5), ("label_width_mm", 10, 50), ("label_height_mm", 5, 100)):
+        if k in vals:
+            try:
+                ok = lo <= int(float(vals[k])) <= hi
+            except ValueError:
+                ok = False
+            if not ok:
+                raise HTTPException(400, f"Érvénytelen érték ({k}): {lo} és {hi} közötti szám kell.")
+            vals[k] = str(int(float(vals[k])))
+    if "print_mode" in vals and vals["print_mode"] not in ("bluetooth", "usb", "ble_server", "none"):
+        raise HTTPException(400, "Érvénytelen nyomtatási mód.")
+    for k in ("label_rotate_180", "label_pad_to_head", "allow_learning_without_pin"):
+        if k in vals and vals[k] not in ("0", "1"):
+            raise HTTPException(400, f"Érvénytelen érték: {k}.")
     with get_conn() as conn:
         for k, v in vals.items():
             if k in allowed:

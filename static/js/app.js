@@ -52,25 +52,33 @@ function bump(el) { el.classList.remove("bump"); void el.offsetWidth; el.classLi
 
 const MONTHS = ["jan.", "febr.", "márc.", "ápr.", "máj.", "jún.", "júl.", "aug.", "szept.", "okt.", "nov.", "dec."];
 const p2 = (n) => String(n).padStart(2, "0");
-const hm = (d) => `${p2(d.getHours())}:${p2(d.getMinutes())}`;
-const sameDay = (a, b) => a.toDateString() === b.toDateString();
+// Az idők a szerver (Europe/Budapest) szerint jelennek meg, akkor is, ha a tablet időzónája más.
+const TZ_FMT = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Budapest", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+function bp(d) {
+  const o = {}; for (const x of TZ_FMT.formatToParts(d)) o[x.type] = Number(x.value);
+  return o;
+}
+const hm = (d) => { const o = bp(d); return `${p2(o.hour)}:${p2(o.minute)}`; };
+const dayKey = (d) => { const o = bp(d); return o.year * 10000 + o.month * 100 + o.day; };
+const sameDay = (a, b) => dayKey(a) === dayKey(b);
 function fmtShort(iso, ref = new Date()) {
   if (!iso) return "–";
   const d = new Date(iso);
   if (sameDay(d, ref)) return `ma ${hm(d)}`;
-  const tomorrow = new Date(ref); tomorrow.setDate(ref.getDate() + 1);
-  if (sameDay(d, tomorrow)) return `holnap ${hm(d)}`;
-  return `${MONTHS[d.getMonth()]} ${d.getDate()}. ${hm(d)}`;
+  if (sameDay(d, new Date(ref.getTime() + 864e5))) return `holnap ${hm(d)}`;
+  const o = bp(d);
+  return `${MONTHS[o.month - 1]} ${o.day}. ${hm(d)}`;
 }
 function fmtFull(iso) {
   if (!iso) return "–";
   const d = new Date(iso);
-  return `${d.getFullYear()}.${p2(d.getMonth() + 1)}.${p2(d.getDate())}. ${hm(d)}`;
+  const o = bp(d);
+  return `${o.year}.${p2(o.month)}.${p2(o.day)}. ${hm(d)}`;
 }
 function shelfText(p) {
   return [p.shelf_life_days ? `${p.shelf_life_days} nap` : "", p.shelf_life_hours ? `${p.shelf_life_hours} óra` : ""].filter(Boolean).join(" ") || "–";
 }
-const todayIso = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
+const todayIso = () => { const o = bp(new Date()); return `${o.year}-${p2(o.month)}-${p2(o.day)}`; };
 
 // ---------------------------------------------------------------------------
 // Navigáció
@@ -86,7 +94,7 @@ function show(view) {
     if (on && !reduceMotion) { v.classList.remove("enter"); void v.offsetWidth; v.classList.add("enter"); }
   });
   const tab = TAB_OF[view] || view;
-  $$(".tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === tab));
+  $$(".tab").forEach((t) => { const on = t.dataset.tab === tab; t.classList.toggle("active", on); t.setAttribute("aria-selected", on); });
   $(".seg-indicator").style.transform = `translateX(${TAB_INDEX[tab] * 100}%)`;
   window.scrollTo({ top: 0, behavior: "instant" });
   if (view === "home") setTimeout(() => $("#manualCode").focus({ preventScroll: true }), 60);
@@ -157,10 +165,10 @@ function setBtnProgress(btn, p, text) {
 async function loadProducts() {
   state.products = await api("/api/products");
   const quick = state.products.filter((p) => p.is_quick_button);
-  $("#quickGrid").innerHTML = quick.length ? quick.map((p) => {
+  $("#quickGrid").innerHTML = quick.length ? quick.map((p, i) => {
     const shelfH = (p.shelf_life_days || 0) * 24 + (p.shelf_life_hours || 0);
     const thawPct = Math.max(4, Math.min(60, (p.thaw_hours / Math.max(1, p.thaw_hours + shelfH)) * 100));
-    return `<button type="button" class="tile" data-pid="${p.id}">
+    return `<button type="button" class="tile" data-pid="${p.id}" style="--i:${i}">
       <span class="tile-name">${esc(p.name)}</span><span class="tile-seq">#${p.seq_next}</span>
       <span class="tile-bar" aria-hidden="true"><span class="thaw" style="width:${p.thaw_hours ? thawPct : 0}%"></span><span class="shelf"></span></span>
       <span class="tile-meta"><span>${p.thaw_hours ? `${p.thaw_hours} ó kiolvad` : "azonnal kész"}</span><span>${esc(shelfText(p))}</span></span>

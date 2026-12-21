@@ -187,3 +187,14 @@ def test_admin_pin(client):
 def test_require_factory_expiry(client):
     pid = client.post("/api/products", json={"name": "Süti", "require_factory_expiry": True}).json()["id"]
     assert client.post("/api/thaw", json={"product_id": pid}).status_code == 400
+
+
+def test_settings_validation(client):
+    r = client.put("/api/settings", json={"values": {"print_density": "9"}})
+    assert r.status_code == 400
+    r = client.put("/api/settings", json={"values": {"label_width_mm": "abc"}})
+    assert r.status_code == 400
+    r = client.put("/api/settings", json={"values": {"print_mode": "fax"}})
+    assert r.status_code == 400
+    r = client.put("/api/settings", json={"values": {"print_density": "4", "label_width_mm": "40"}})
+    assert r.status_code == 200 and r.json()["print_density"] == "4"
