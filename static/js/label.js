@@ -26,7 +26,7 @@ const LOGO_URL = "/static/img/fox.png";
 // A róka háttér-vízjel (a szöveg mögött, nagyon halványan), a saját márkajel kicsiben a jobb felső sarokban.
 const LOGO_STRENGTH = 0.16;   // a fekete részek ennyi %-a lesz pont → halvány vízjel
 const BRAND_URL = "/static/img/brand/logo-mark-positive.svg";
-const BRAND_MM = 4.5;         // a sarokban lévő márkajel mérete
+const BRAND_MM = 7;           // a sarokban lévő márkajel mérete
 
 let logoImg = null, brandImg = null;
 
@@ -78,6 +78,7 @@ function drawDitheredLogo(ctx, box, strength) {
       const i = (y * lw + x) * 4;
       const darkness = 1 - (0.299 * src[i] + 0.587 * src[i + 1] + 0.114 * src[i + 2]) / 255;
       const px = ox + x, py = oy + y;
+      if (px < 0 || py < 0 || px >= W || py >= ctx.canvas.height) continue;
       if (darkness * strength > (BAYER8[py % 8][px % 8] + 0.5) / 64) {
         const j = (py * W + px) * 4;
         d[j] = d[j + 1] = d[j + 2] = 0;
@@ -115,11 +116,17 @@ export function renderLabel(canvas, lines, s) {
 
     if (withLogo) {
       // vízjel: az egész belső területre, középre, a szöveg mögé
-      drawDitheredLogo(ctx, inner, LOGO_STRENGTH);
+      drawDitheredLogo(ctx, { x: -w * 0.05, y: -h * 0.2, w: w * 1.1, h: h * 1.4 }, LOGO_STRENGTH);
     }
     if (brandImg) {
       const bs = Math.round(BRAND_MM * DPMM);
-      ctx.drawImage(brandImg, w - m - bs, m, bs, bs);
+      // 4× felbontásban rajzoljuk, majd lekicsinyítjük: így a részletek (vonalkód, hópehely) megmaradnak
+      const big = document.createElement("canvas"); big.width = big.height = bs * 4;
+      const bctx = big.getContext("2d");
+      bctx.fillStyle = "#fff"; bctx.fillRect(0, 0, big.width, big.height);
+      bctx.drawImage(brandImg, 0, 0, big.width, big.height);
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(big, w - m - bs, m - 2, bs, bs);
       top.w -= bs + Math.round(m * 0.8);
     }
     if (txt[0]) drawLine(ctx, txt[0], { ...top, h: top.h * 0.95 }, 800);
