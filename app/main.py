@@ -730,6 +730,7 @@ async def print_image(data: PrintImageIn):
 class ScanIn(BaseModel):
     image: str
     mode: Literal["code", "expiry"] = "code"
+    fast: bool = False                      # gyors kérés: kevesebb változatot próbál (sűrű, kis képek)
 
 
 @app.post("/api/scan")
@@ -744,8 +745,9 @@ async def scan_image(data: ScanIn):
         raise HTTPException(400, "A kép nem olvasható.")
     try:
         if data.mode == "code":
-            codes = await asyncio.to_thread(vision.read_codes, img)
-            return {"codes": codes, "code": codes[0] if codes else None}
+            t0 = time.perf_counter()
+            codes = await asyncio.to_thread(vision.read_codes, img, 3.0, data.fast)
+            return {"codes": codes, "code": codes[0] if codes else None, "ms": round((time.perf_counter() - t0) * 1000)}
         r = await asyncio.to_thread(vision.read_expiry, img)
         return {"date": r["date"], "text": r["text"]}
     except vision.VisionUnavailable as exc:

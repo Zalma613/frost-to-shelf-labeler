@@ -27,7 +27,7 @@ def _prep(img: Image.Image, side: int = MAX_SIDE) -> Image.Image:
     return img
 
 
-def read_codes(img: Image.Image, budget: float = 3.0) -> list[str]:
+def read_codes(img: Image.Image, budget: float = 3.0, fast: bool = False) -> list[str]:
     """Az összes elfogadható vonalkód szövege, a legvalószínűbb elöl (EAN/Code128 a QR előtt)."""
     try:
         import zxingcpp
@@ -37,7 +37,12 @@ def read_codes(img: Image.Image, budget: float = 3.0) -> list[str]:
     gray = ImageOps.autocontrast(img.convert("L"), cutoff=1)
     w, h = img.size
     variants = [img, gray]
-    for fx, fy, fw in ((0.5, 0.5, 0.7), (0.5, 0.3, 0.8), (0.5, 0.7, 0.8), (0.3, 0.5, 0.5), (0.7, 0.5, 0.5)):   # nagyított kivágások
+    if fast:                                    # sűrűn érkező kis képek: kontrasztos, eredeti, majd 2× nagyított (apró kódhoz)
+        variants = [gray, img]
+        if max(img.size) <= 1400:
+            variants.append(gray.resize((img.width * 2, img.height * 2), Image.LANCZOS))
+    crops = () if fast else ((0.5, 0.5, 0.7), (0.5, 0.3, 0.8), (0.5, 0.7, 0.8), (0.3, 0.5, 0.5), (0.7, 0.5, 0.5))
+    for fx, fy, fw in crops:                    # nagyított kivágások
         cw = int(w * fw); ch = int(min(h, cw))
         x0 = max(0, min(w - cw, int(w * fx - cw / 2))); y0 = max(0, min(h - ch, int(h * fy - ch / 2)))
         c = gray.crop((x0, y0, x0 + cw, y0 + ch))

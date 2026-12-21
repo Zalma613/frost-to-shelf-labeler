@@ -364,11 +364,10 @@ $("#cExpScan").addEventListener("click", async () => {
   try { const d = await scanExpiry(); if (d) suggestExpiry(d); } catch (e) { toast(e?.message || String(e), "err"); }
 });
 
-// Előbb a vonalkód képkockáján nézi meg a dátumot, ha ott nincs, megnyitja a kamerát a lejárathoz (Mégse-vel kihagyható).
+// Beolvasás után megnyitja a kamerát a lejárathoz (Mégse-vel kihagyható).
 async function autoExpiry(product) {
   const still = () => state.confirm?.product.id === product.id && !state.confirm.done && !$("#cExpiry").value;
-  const fr = takeLastFrame();
-  if (fr) { try { const r = await readExpiry(fr, fr.width, fr.height); if (r.date && still()) return suggestExpiry(r.date); } catch { /* marad a kamera */ } }
+  takeLastFrame();      // a vonalkód képén nem keresünk: a kamera azonnal a lejáratot nézi (gyorsabb)
   if (!still()) return;
   try { const d = await scanExpiry(); if (d && still()) suggestExpiry(d); } catch (e) { toast(e?.message || String(e), "err"); }
 }

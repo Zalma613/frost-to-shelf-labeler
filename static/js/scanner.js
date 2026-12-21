@@ -5,7 +5,7 @@ const FORMATS = ["ean_13", "ean_8", "code_128", "upc_a", "upc_e", "itf", "code_3
 import { readExpiry as localExpiry } from "./ocr.js";
 const H5_URL = "/static/vendor/html5-qrcode.min.js";
 
-const stats = { fps: 0, frames: 0, tries: 0, regions: 0, sharp: 0, mean: 0, err: "", mode: "", dec: "", size: "" };
+const stats = { fps: 0, frames: 0, tries: 0, regions: 0, sharp: 0, mean: 0, err: "", mode: "", dec: "", size: "", enc: 0, rtt: 0, kb: 0, srv: 0 };
 let paused = false, photoIn, msgEl, dbgEl;
 let overlay, video, stream, rafId, h5, resolveFn, torchBtn, titleEl, lastFrame = null;
 
@@ -16,7 +16,7 @@ function ensureOverlay() {
   overlay.innerHTML = `
     <div class="scan-box">
       <div class="scan-title hidden"></div>
-      <div class="scan-view"><video playsinline muted></video><div id="h5reader"></div><div class="scan-line"></div>
+      <div class="scan-view"><video playsinline muted></video><div id="h5reader"></div><div class="scan-line"></div><div class="scan-ok"></div>
         <button type="button" class="scan-torch hidden" aria-label="Vaku">Vaku</button></div>
       <div class="scan-msg hidden"></div>
       <div class="scan-actions"><button type="button" class="btn btn-go scan-photo">Fotó</button>
@@ -51,11 +51,33 @@ async function stop() {
   if (video) video.srcObject = null;
 }
 
+let audioCtx = null;
+/** Sípszó (Web Audio): a hangot a Beolvasás gombnyomásakor „ébresztjük fel”, különben az iPhone némán hagyja. */
+function unlockAudio() {
+  try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume?.(); } catch { /* nincs hang */ }
+}
+function beep() {
+  if (!audioCtx) return;
+  try {
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = "sine"; o.frequency.value = 1100; g.gain.value = 0.25;
+    o.connect(g); g.connect(audioCtx.destination); o.start(); o.stop(audioCtx.currentTime + 0.14);
+  } catch { /* nincs hang */ }
+}
+
 async function finish(value) {
+  const r = resolveFn; resolveFn = null;      // innentől nincs több olvasás
+  if (value) {
+    beep();
+    if (navigator.vibrate) navigator.vibrate(80);            // iPhone-on (Safari/Brave) nincs rezgés: ott a hang és a zöld jelzés van
+    const okEl = overlay.querySelector(".scan-ok");
+    okEl.textContent = typeof value === "string" ? `✓ ${value.length > 24 ? value.slice(0, 22) + "…" : value}` : "✓";
+    overlay.classList.add("ok");
+    await new Promise((res) => setTimeout(res, 550));
+    overlay.classList.remove("ok");
+  }
   await stop();
   overlay.classList.add("hidden");
-  if (value && navigator.vibrate) navigator.vibrate(80);
-  const r = resolveFn; resolveFn = null;
   if (r) r(value);
 }
 
@@ -438,7 +460,7 @@ async function stillPhoto(track) {
 }
 
 async function getStream() {
-  const base = { width: { ideal: 1920 }, height: { ideal: 1080 } };
+  const base = { width: { ideal: 3840 }, height: { ideal: 2160 } };   // nagy felbontás: a kicsi kódot kivágva is olvasni lehet
   try { return await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, ...base }, audio: false }); }
   catch (e) {
     if (!/NotFound|Overconstrained/i.test(String(e?.name || e))) throw e;
@@ -448,19 +470,26 @@ async function getStream() {
 
 // --- Szerveroldali olvasás: a telefon képet küld, a gép dekódol (gyorsabb és erősebb). Ha a szerver nem éri el, helyben olvasunk. ---
 let serverOk = null, serverRetry = 0;
-async function serverScan(canvas, mode, band = false) {
+/** rect = [x, y, w, h] a forrásból (alapból az egész); outW = a feltöltött kép szélessége; fast = a szerver kevesebb változatot próbál. */
+async function serverScan(src, mode, { rect = null, outW = 1600, q = 0.85, fast = false } = {}) {
   if (serverOk === false && performance.now() < serverRetry) return null;
-  // sáv: csak a kép középső sávja, kisebben és sűrűn küldve (gyors); egész kép: nagyobban, ritkábban (tartalék)
-  const sy = band ? canvas.height * 0.225 : 0, sh = band ? canvas.height * 0.55 : canvas.height;
-  const k = Math.min(1, (band ? 960 : 1600) / Math.max(canvas.width, sh));
-  const c = document.createElement("canvas"); c.width = Math.round(canvas.width * k); c.height = Math.round(sh * k);
-  c.getContext("2d").drawImage(canvas, 0, sy, canvas.width, sh, 0, 0, c.width, c.height);
+  const sw = src.videoWidth || src.width, sh = src.videoHeight || src.height;
+  const [rx, ry, rw, rh] = rect || [0, 0, sw, sh];
+  const k = Math.min(1, outW / rw);
+  const c = serverScan.c || (serverScan.c = document.createElement("canvas"));
+  c.width = Math.round(rw * k); c.height = Math.round(rh * k);
+  c.getContext("2d").drawImage(src, rx, ry, rw, rh, 0, 0, c.width, c.height);
+  const t0 = performance.now();
   try {
+    const url = c.toDataURL("image/jpeg", q);
+    const t1 = performance.now();
     const r = await fetch("/api/scan", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ image: c.toDataURL("image/jpeg", band ? 0.7 : 0.85), mode }) });
+      body: JSON.stringify({ image: url, mode, fast }) });
     if (!r.ok) throw new Error(String(r.status));
     serverOk = true; stats.dec = "szerver";
-    return await r.json();
+    const j = await r.json();
+    stats.enc = Math.round(t1 - t0); stats.rtt = Math.round(performance.now() - t1); stats.kb = Math.round(url.length / 1024); stats.srv = j.ms;
+    return j;
   } catch (e) { serverOk = false; serverRetry = performance.now() + 60000; stats.err = `szerver: ${e?.message || e}`; return null; }
 }
 
@@ -483,7 +512,7 @@ function showDebug() {
   if (!dbgEl) return;
   dbgEl.classList.toggle("hidden", !debugOn());
   if (!debugOn()) return;
-  dbgEl.textContent = `${stats.mode} · ${stats.dec}\nkocka: ${stats.frames} (${stats.fps}/s) ${stats.size}\nkísérlet: ${stats.tries} · terület: ${stats.regions}\néles: ${stats.sharp} · fény: ${stats.mean}\nhiba: ${stats.err || "–"}`;
+  dbgEl.textContent = `${stats.mode} · ${stats.dec}\nkocka: ${stats.frames} (${stats.fps}/s) ${stats.size}\nkísérlet: ${stats.tries} · terület: ${stats.regions}\néles: ${stats.sharp} · fény: ${stats.mean}\nkódolás: ${stats.enc} ms · hálózat+szerver: ${stats.rtt} ms (szerver ${stats.srv ?? "?"} ms) · ${stats.kb} kB\nhiba: ${stats.err || "–"}`;
 }
 
 function setMsg(t) { msgEl.textContent = t || ""; msgEl.classList.toggle("hidden", !t); }
@@ -521,18 +550,44 @@ async function startCamera(mode) {
   video.srcObject = stream;
   await video.play();
   const trk = setupTrack();   // a nagyítást/lencsét nem váltogatjuk: iPhone-on ettől ugrálna a kamera
-  let miss = 0, best = 0, skipped = 0, dark = 0, lastStill = performance.now(), seen = null;
+  let best = 0, skipped = 0, dark = 0, lastStill = performance.now(), seen = null;
   const alive = () => !!resolveFn;
-  let fpsT = performance.now(), fpsN = 0, round = 0, localTick = 0, codeTick = 0;
-  stats.mode = mode; stats.dec = mode === "code" ? ("BarcodeDetector" in window ? "BarcodeDetector" : "html5-qrcode") : "OCR";
+  let fpsT = performance.now(), fpsN = 0, round = 0, localTick = 0;
+  stats.mode = mode; stats.dec = mode === "code" ? "szerver" : "OCR";
   stats.frames = 0; stats.tries = 0; stats.err = "";
+  const ready = () => !paused && video.readyState >= 2 && video.videoWidth;
+
+  // Vonalkód: a szerver olvas, két kérés fut egyszerre. A képet közvetlenül a videóból vágjuk (nincs teljes képkocka-másolat):
+  //  A) a közepe natív felbontásban (kicsi, távoli kód), B) a középső sáv kicsinyítve (nagy kód), C) ritkán az egész kép.
+  let inflight = 0, tick = 0;
+  const codeLoop = async () => {
+    while (alive()) {
+      if (ready() && inflight < 2 && serverOk !== false) {
+        const W = video.videoWidth, H = video.videoHeight, kind = "ABABAC"[tick++ % 6];
+        let opt;
+        if (kind === "A") { const w = Math.min(W, 1280), h = Math.min(H, 720); opt = { rect: [(W - w) / 2, (H - h) / 2, w, h], outW: 1280, q: 0.7, fast: true }; }
+        else if (kind === "B") opt = { rect: [0, H * 0.225, W, H * 0.55], outW: 960, q: 0.7, fast: true };
+        else opt = { outW: 1600, q: 0.8, fast: false };
+        inflight++; stats.frames++; fpsN++;
+        serverScan(video, "code", opt).then((sr) => {
+          if (sr?.code && alive()) { lastFrame = snapshot(); finish(sr.code); }
+        }).finally(() => { inflight--; });
+      }
+      if (performance.now() - fpsT > 1000) { stats.fps = fpsN; fpsN = 0; fpsT = performance.now(); }
+      stats.size = video.videoWidth ? `${video.videoWidth}x${video.videoHeight}` : "";
+      showDebug();
+      await new Promise((r) => setTimeout(r, 40));
+    }
+  };
+
+  // Helyi hurok: lejárat-olvasás, illetve vonalkód, ha a szerver nem érhető el.
   const loop = async () => {
     while (alive()) {
       try {
-        if (!paused && video.readyState >= 2 && video.videoWidth) {
+        const local = mode === "expiry" || serverOk === false;
+        if (ready() && local) {
           const snap = snapshot();
           stats.size = `${snap.width}x${snap.height}`; stats.frames++;
-          if (performance.now() - fpsT > 1000) { stats.fps = fpsN; fpsN = 0; fpsT = performance.now(); } fpsN++;
           const st = frameStats(snap, snap.width, snap.height);
           stats.sharp = Math.round(st.sharp); stats.mean = Math.round(st.mean);
           dark = st.mean < 55 ? dark + 1 : 0;
@@ -548,25 +603,27 @@ async function startCamera(mode) {
           }
           for (const f of frames) {
             if (mode === "code") {
-              const sr = await serverScan(f, "code", ++codeTick % 4 !== 0);   // minden 4. kép egész, a többi a középső sáv
-              if (sr?.code) { lastFrame = f; return finish(sr.code); }
-              if (!sr || ++localTick % 4 === 0) {            // a szerver nem érhető el (vagy néha kiegészítésként): helyi olvasás
-                decoder = decoder || await makeDecoder();
-                const t = await decodeFrame(f, f.width, f.height, decoder, alive);
-                if (t) { lastFrame = f; return finish(t); }
-              }
+              decoder = decoder || await makeDecoder();
+              const t = await decodeFrame(f, f.width, f.height, decoder, alive);
+              if (t) { lastFrame = f; return finish(t); }
             } else {
               const r = await readExpiry2(f, OCR_CROPS[round++ % OCR_CROPS.length]).catch((e) => { stats.err = String(e?.message || e); return null; });
               if (r?.date) { if (seen === r.date) return finish({ date: r.date }); seen = r.date; }   // kétszer ugyanaz: elfogadjuk
             }
             if (!alive()) return;
           }
-          }
+        } else if (ready() && mode === "code") {          // szerveres olvasás közben csak a fényt figyeljük (vaku)
+          const st = frameStats(video, video.videoWidth, video.videoHeight);
+          stats.sharp = Math.round(st.sharp); stats.mean = Math.round(st.mean);
+          dark = st.mean < 55 ? dark + 1 : 0;
+          if (dark >= 3) trk.torch?.auto(true);
+        }
       } catch (e) { stats.err = String(e?.message || e); }      // egy hibás kocka ne állítsa le a hurkot
       showDebug();
-      await new Promise((r) => setTimeout(r, 120));
+      await new Promise((r) => setTimeout(r, mode === "code" ? 300 : 120));
     }
   };
+  if (mode === "code") codeLoop();
   loop();
 }
 
@@ -584,6 +641,7 @@ function cameraError(e) {
 }
 
 async function openScanner(mode, title) {
+  unlockAudio();
   ensureOverlay();
   if (!window.isSecureContext) {
     throw new Error("A kamerához HTTPS vagy localhost kell (lásd README).");
