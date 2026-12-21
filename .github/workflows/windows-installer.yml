@@ -3,7 +3,7 @@ name: Windows telepítő
 on:
   push:
     tags: ["v*"]          # pl. git tag v1.0.0 && git push --tags -> GitHub Release
-    branches: [main]      # main-re pusholva a VERSION fájlban lévő verzióból készül Release
+    branches: [main, claude/project-thread-r9ani3]      # main-re pusholva a VERSION fájlban lévő verzióból készül Release
   workflow_dispatch:       # kézi indítás: csak az artifactot építi, release nélkül
 
 permissions:
@@ -49,8 +49,19 @@ jobs:
             Start-Sleep -Seconds 1
             try { if ((Invoke-WebRequest https://127.0.0.1:8765/api/version -UseBasicParsing -SkipCertificateCheck -ErrorAction Stop).StatusCode -eq 200) { $ok = $true; break } } catch {}
           }
-          Stop-Process -Id $p.Id -Force
-          if (-not $ok) { throw "A csomagolt alkalmazás nem indult el" }
+          try {
+            if (-not $ok) { throw "A csomagolt alkalmazás nem indult el" }
+            # szerveroldali vonalkód- és OCR-olvasó a csomagban
+            $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes("tests/scan/gs1_screen_photo.jpg"))
+            $img = "data:image/jpeg;base64,$b64"
+            $r = Invoke-RestMethod -Method Post -Uri https://127.0.0.1:8765/api/scan -SkipCertificateCheck -ContentType "application/json" -Body (@{image=$img; mode="code"} | ConvertTo-Json)
+            Write-Host "vonalkód: $($r.code)"
+            if (-not $r.code) { throw "A csomagolt vonalkód-olvasó nem talált kódot" }
+            $r = Invoke-RestMethod -Method Post -Uri https://127.0.0.1:8765/api/scan -SkipCertificateCheck -ContentType "application/json" -Body (@{image=$img; mode="expiry"} | ConvertTo-Json)
+            Write-Host "OCR szöveg: $($r.text)"
+          } finally {
+            Stop-Process -Id $p.Id -Force
+          }
 
       - name: Inno Setup telepítő
         run: |

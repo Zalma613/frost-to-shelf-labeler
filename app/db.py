@@ -76,11 +76,10 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "time_rounding": "safe",          # safe | minute – a matricán szereplő idők kerekítése egész órára
     "label_template": "",             # üres = alapsablon; a termék saját matricaszövege ezt felülírja
     "ask_qty_on_scan": "0",           # 0|1 – beolvasás után kérdezze meg a darabszámot (alapból ki)
-    "label_watermark": "0",           # 0|1 – halvány róka-vízjel a matricán
-    "label_brand_mark": "1",          # 0|1 – kis márkajel a sarokban (40×20 mm-nél kisebb címkén nem kerül rá)
     "label_width_mm": "40",
     "label_height_mm": "20",
     "print_mode": "bluetooth",        # bluetooth | usb | ble_server | a4 | none
+    "a4_next": "0",                   # A4 matricalap: a következő szabad hely (0-tól), a szerver tárolja
     "a4_cols": "3",                   # A4 matricalap: oszlopok száma (csak A4 módban)
     "a4_rows": "8",                   # A4 matricalap: sorok száma
     "serial_port": "",
@@ -149,6 +148,12 @@ LOG_COLUMNS = {
     "closed_at": "TEXT",
     "doc_pending": "INTEGER NOT NULL DEFAULT 0",       # a Word/Excel írás nem sikerült: pótolandó
     "doc_pending_fmts": "TEXT",
+    "waste_qty": "INTEGER",                                # selejt db (papír napló), utólag adható meg
+}
+
+PRODUCT_COLUMNS = {
+    "log_group": "TEXT",                                   # papír napló csoportja: wrap | kolbasz | kifli
+    "log_prefix": "TEXT",                                  # sorszám betűjele a naplóban (K, S, XXL M, F …)
 }
 
 
@@ -157,6 +162,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
     for name, ddl in LOG_COLUMNS.items():
         if name not in cols:
             conn.execute(f"ALTER TABLE thaw_logs ADD COLUMN {name} {ddl}")
+    pcols = {r["name"] for r in conn.execute("PRAGMA table_info(products)")}
+    for name, ddl in PRODUCT_COLUMNS.items():
+        if name not in pcols:
+            conn.execute(f"ALTER TABLE products ADD COLUMN {name} {ddl}")
     _hash_plain_pin(conn)
     # a „nearest” kerekítés megszűnt (a fogyaszthatóságot felfelé is kerekítette)
     conn.execute("UPDATE settings SET value = 'safe' WHERE key = 'time_rounding' AND value = 'nearest'")

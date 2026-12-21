@@ -10,7 +10,7 @@ Böngészőből használható alkalmazás a kiolvasztások rögzítésére: vona
 - **Termékenként saját szabály:** kiolvadási óra, fogyaszthatóság napban és/vagy órában, számítási alap (kiolvadástól vagy kivételtől), gyorsgomb, kötelező gyári lejárat, egyedi matricaszöveg és külön sablon.
 - **Sorszám termékenként:** minden terméknek saját futó száma van (a hotdog gyorsabban fogy, mint a wrap). A következő szám a terméknél állítható, az újrakezdés módja (soha / naponta / havonta) a Beállítások fülön.
 - **Egész órás idők:** a matricán és a Word/Excel naplóban egész órák szerepelnek. A kerekítés csak a **matricára** vonatkozik: a kiolvadás felfelé, a fogyaszthatóság lefelé kerekedik, így a matricán soha nem áll későbbi határidő a valódinál. A napló (Word/Excel, adatbázis) a valódi, percre pontos időt tárolja. Átállítható percre pontosra.
-- **Matrica:** bal oldalon a sorszám, a jobb felső sarokban kicsi frost-to-shelf márkajel, a háttérben nagyon halvány róka-vízjel, alatta a fogyaszthatóság, pl. `#4` / kis „Fogyasztható / Consume by” felirat / `2026.12.31. 15:00`. A róka-vízjel és a márkajel a Beállításokban kapcsolható (alapból a márkajel be, a vízjel ki). Cseréje: `static/img/fox.png` felülírása egy átlátszó hátterű fekete logóval.
+- **Matrica:** bal oldalon a sorszám és a név, alatta kis „Fogyasztható / Consume by” felirat és a határidő, pl. `#4 Hotdog kifli` / `Fogyasztható / Consume by` / `2026.12.31. 15:00`. A matricára nem kerül logó.
 - **Napló:** havi `output/haccp_ÉÉÉÉ_HH.docx` és `.xlsx` fájlok, amelyek a sablonból jönnek létre. Lásd: [templates/README.md](templates/README.md).
 - **Pulton lévő tételek:** a főképernyőn a még le nem zárt kiolvasztások, lejárat szerint rendezve (lejárt: piros, 3 órán belül lejáró: sárga). „Elfogyott” / „Kidobva” gombbal zárhatók.
 - **Darabszám-kérdés:** a Beállításokban kapcsolható („Beolvasás után kérdezze meg a darabszámot”, alapból ki). Kikapcsolva a beolvasás közvetlenül a megerősítő képernyőre visz, ahol a léptetővel állítható a darabszám.
@@ -61,6 +61,10 @@ Ezután a tablet Chrome böngészőjében nyisd meg a `https://localhost:8000` c
 A kamera és a Web Bluetooth telefonon csak HTTPS-en vagy `localhost` címen működik, ezért a `python run.py` **alapból HTTPS-en indul**, és az önaláírt tanúsítványt magától létrehozza a `certs/` mappában (a gép mostani IP-címeire). Ha a gép új IP-címet kap, a következő indításkor újragenerálja. Kézzel: `python make_cert.py`. Sima HTTP: `python run.py --http`; ha a szervert csak ezen a gépen használod (`--host 127.0.0.1`), HTTP az alap.
 
 **Egyszeri lépés telefononként:** az első megnyitáskor a böngésző figyelmeztet (önaláírt tanúsítvány), koppints a **Speciális → Tovább a (cím) oldalra** gombra. A kamera és a Bluetooth ezután működik. Ha a figyelmeztetést véglegesen el akarod tüntetni, a Beállítások → „Megnyitás telefonon” alatt letöltheted a tanúsítványt (`/api/cert`), és telepítheted: Android: Beállítások → Biztonság → Titkosítás és hitelesítő adatok → Tanúsítvány telepítése → CA-tanúsítvány; iPhone: megnyitás után Beállítások → Letöltött profil → Telepítés, majd Beállítások → Általános → Névjegy → Tanúsítványbizalmi beállítások → bekapcsolás. Csak a nyilvános tanúsítvány tölthető le, a kulcs nem.
+
+## Termékek a papír napló szerint
+
+`python seed_real_products.py` egyszer felveszi a papír „Felengedési napló” termékeit (3 pizza wrap: +8 óra, 10 nap; 5 Bóly grillkolbász: +12 óra, 4 nap; hot dog kifli sima, XXL hot dog kifli, grill csíkos panini: +1 óra, 48 óra). Előtte biztonsági másolat készül a `data/` mappában, a már meglévő termékekhez nem nyúl. Egy terméknél több vonalkód is lehet (pl. karton és darab): szóközzel vagy vesszővel elválasztva a Vonalkód mezőben.
 
 ## Megnyitás telefonról (QR)
 
@@ -118,3 +122,15 @@ pytest
 ```
 
 Mappák: `app/` (backend), `static/` (frontend), `templates/` (sablonok), `data/` (SQLite adatbázis és logó), `output/` (havi naplók). A `data/` és `output/` mappák nem kerülnek a gitbe. **Ezekről rendszeresen készíts biztonsági mentést.**
+
+## Lejárat beolvasása kamerával
+
+A megerősítő képernyőn a gyári lejárat mellett a kamera gombbal a csomagolásra nyomtatott dátumot is beolvashatod (offline szövegfelismerés, `static/vendor/tesseract/`, Apache-2.0). Az eredmény csak javaslat: mentés előtt a **Jó** gombbal meg kell erősíteni. Ha a vonalkód beolvasásakor a dátum is látszott, a program magától javasolja.
+A kamera gyenge fényben vakut kapcsol (ahol a böngésző engedi; iPhone-on nincs), az életlen képkockákat kihagyja, és ahol lehet, éles állóképet kér a kamerától.
+
+A papír napló adataihoz a termékeknél megadható a **Napló-csoport** és a **Betűjel**, a selejt darabszám utólag rögzíthető (`POST /api/logs/{id}/waste`). A havi Word/Excel napló kinézete nem változott.
+
+## Olvasás és nyomtatás a szerver gépén
+
+A telefon csak vékony kliens: a kamera képét a szerverre küldi (`/api/scan`), ott a **zxing-cpp** olvassa a vonalkódot, a **RapidOCR** a lejáratot (mindkettő `pip install -r requirements.txt`, internet nélkül fut). Ha a szerver nem éri el ezeket, a telefon a böngészőbe épített (lassabb) olvasóra esik vissza.
+A nyomtatás is a gépen történik: az A4 lapot a szerver állítja össze és küldi az alapértelmezett nyomtatóra (`/api/print-a4`), a matricát az USB / szerver-Bluetooth nyomtatja. Telefonról a „Bluetooth” mód is a szerver Bluetooth-ját használja.
