@@ -448,14 +448,16 @@ async function getStream() {
 
 // --- Szerveroldali olvasás: a telefon képet küld, a gép dekódol (gyorsabb és erősebb). Ha a szerver nem éri el, helyben olvasunk. ---
 let serverOk = null, serverRetry = 0;
-async function serverScan(canvas, mode) {
+async function serverScan(canvas, mode, band = false) {
   if (serverOk === false && performance.now() < serverRetry) return null;
-  const k = Math.min(1, 1600 / Math.max(canvas.width, canvas.height));
-  const c = document.createElement("canvas"); c.width = Math.round(canvas.width * k); c.height = Math.round(canvas.height * k);
-  c.getContext("2d").drawImage(canvas, 0, 0, c.width, c.height);
+  // sáv: csak a kép középső sávja, kisebben és sűrűn küldve (gyors); egész kép: nagyobban, ritkábban (tartalék)
+  const sy = band ? canvas.height * 0.225 : 0, sh = band ? canvas.height * 0.55 : canvas.height;
+  const k = Math.min(1, (band ? 960 : 1600) / Math.max(canvas.width, sh));
+  const c = document.createElement("canvas"); c.width = Math.round(canvas.width * k); c.height = Math.round(sh * k);
+  c.getContext("2d").drawImage(canvas, 0, sy, canvas.width, sh, 0, 0, c.width, c.height);
   try {
     const r = await fetch("/api/scan", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ image: c.toDataURL("image/jpeg", 0.85), mode }) });
+      body: JSON.stringify({ image: c.toDataURL("image/jpeg", band ? 0.7 : 0.85), mode }) });
     if (!r.ok) throw new Error(String(r.status));
     serverOk = true; stats.dec = "szerver";
     return await r.json();
@@ -521,7 +523,7 @@ async function startCamera(mode) {
   const trk = setupTrack();   // a nagyítást/lencsét nem váltogatjuk: iPhone-on ettől ugrálna a kamera
   let miss = 0, best = 0, skipped = 0, dark = 0, lastStill = performance.now(), seen = null;
   const alive = () => !!resolveFn;
-  let fpsT = performance.now(), fpsN = 0, round = 0, localTick = 0;
+  let fpsT = performance.now(), fpsN = 0, round = 0, localTick = 0, codeTick = 0;
   stats.mode = mode; stats.dec = mode === "code" ? ("BarcodeDetector" in window ? "BarcodeDetector" : "html5-qrcode") : "OCR";
   stats.frames = 0; stats.tries = 0; stats.err = "";
   const loop = async () => {
@@ -546,7 +548,7 @@ async function startCamera(mode) {
           }
           for (const f of frames) {
             if (mode === "code") {
-              const sr = await serverScan(f, "code");
+              const sr = await serverScan(f, "code", ++codeTick % 4 !== 0);   // minden 4. kép egész, a többi a középső sáv
               if (sr?.code) { lastFrame = f; return finish(sr.code); }
               if (!sr || ++localTick % 4 === 0) {            // a szerver nem érhető el (vagy néha kiegészítésként): helyi olvasás
                 decoder = decoder || await makeDecoder();
