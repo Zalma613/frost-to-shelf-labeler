@@ -449,3 +449,37 @@ def test_print_image_limits(client):
     r = client.post("/api/print-image", json={"image": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()})
     assert r.status_code == 400
     assert client.post("/api/print-image", json={"image": "A" * (2 * 1024 * 1024 + 1)}).status_code == 400
+
+
+def test_doc_write_failure_is_retried_without_duplicates(client, tmp_path, monkeypatch):
+    from app import main
+    real_replace = documents.os.replace
+
+    def locked(src, dst):
+        if str(dst).endswith(".xlsx"):
+            raise PermissionError("nyitva")
+        return real_replace(src, dst)
+
+    pid = _prod(client)
+    monkeypatch.setattr(documents.os, "replace", locked)
+    res = client.post("/api/thaw", json={"product_id": pid}).json()
+    assert res["documents"]["errors"] and res["documents"]["failed_formats"] == ["xlsx"]
+    assert list((tmp_path / "output").glob("*.tmp*")) == []                # nem marad ideiglenes fájl
+    with db.get_conn() as conn:
+        row = conn.execute("SELECT doc_pending, doc_pending_fmts FROM thaw_logs").fetchone()
+    assert (row["doc_pending"], row["doc_pending_fmts"]) == (1, "xlsx")
+
+    monkeypatch.setattr(documents.os, "replace", real_replace)
+    main.flush_pending()
+    with db.get_conn() as conn:
+        assert conn.execute("SELECT doc_pending FROM thaw_logs").fetchone()[0] == 0
+    now = logic.now()
+    ws = load_workbook(tmp_path / "output" / f"haccp_{now.year}_{now.month:02d}.xlsx").worksheets[0]
+    assert ws["A2"].value == int(res["log"]["thaw_code"])
+    assert len(Document(tmp_path / "output" / f"haccp_{now.year}_{now.month:02d}.docx").tables[0].rows) == 2   # fejléc + 1 sor: a docx nem duplázódott
+
+
+def test_created_at_is_local_time(client):
+    pid = _prod(client)
+    log = client.post("/api/thaw", json={"product_id": pid}).json()["log"]
+    assert "+0" in log["created_at"] or "+1" in log["created_at"] or "+02" in log["created_at"]

@@ -19,6 +19,10 @@ from .db import BASE_DIR, DATA_DIR, get_conn, get_settings, init_db, row_to_log,
 @asynccontextmanager
 async def lifespan(_app):
     init_db()
+    try:
+        flush_pending()
+    except Exception:  # noqa: BLE001 – indítást nem akadályozhatja
+        pass
     yield
 
 
@@ -209,6 +213,7 @@ def _save_product(conn, data: ProductIn, pid: Optional[int] = None) -> dict:
     cols = list(vals.keys())
     try:
         if pid is None:
+            cols.append("created_at"); vals["created_at"] = logic.now().isoformat()      # helyi idő (nem UTC)
             cur = conn.execute(
                 f"INSERT INTO products({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
                 [vals[c] for c in cols])
@@ -350,11 +355,11 @@ def thaw(data: ThawIn):
             cur = conn.execute(
                 "INSERT INTO thaw_logs(thaw_code, product_id, product_name_snapshot, category_snapshot, barcode,"
                 " template_name, factory_expiry, removed_at, thawed_at, consume_until, quantity, label_text,"
-                " label_thawed_at, label_consume_until, label_edited)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " label_thawed_at, label_consume_until, label_edited, created_at)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (code, p["id"], name, p["category"], rec["barcode"], p["template_name"], rec["factory_expiry"],
                  rec["removed_at"], rec["thawed_at"], rec["consume_until"], data.quantity, "\n".join(lines),
-                 rec["label_thawed_at"], rec["label_consume_until"], edited))
+                 rec["label_thawed_at"], rec["label_consume_until"], edited, logic.now().isoformat()))
             conn.execute("COMMIT")
         except _Stale:
             conn.execute("ROLLBACK")
@@ -366,7 +371,28 @@ def thaw(data: ThawIn):
             raise
         log = row_to_log(conn.execute("SELECT * FROM thaw_logs WHERE id = ?", (cur.lastrowid,)).fetchone())
     doc_result = documents.append_record(log)
+    _track_pending(log["id"], doc_result)
+    if not doc_result["errors"]:
+        flush_pending()
     return {"log": log, "label_lines": lines, "documents": doc_result}
+
+
+def _track_pending(log_id: int, result: dict) -> None:
+    """Ha a napló írása nem sikerült (pl. nyitva a fájl), a sort megjelöljük, hogy később pótolható legyen."""
+    failed = result.get("failed_formats") or []
+    with get_conn() as conn:
+        conn.execute("UPDATE thaw_logs SET doc_pending = ?, doc_pending_fmts = ? WHERE id = ?",
+                     (1 if failed else 0, ",".join(failed) or None, log_id))
+
+
+def flush_pending() -> None:
+    """Pótolja a korábban nem sikerült Word/Excel sorokat (csak a hiányzó formátumba, így nincs duplikálás)."""
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM thaw_logs WHERE doc_pending = 1 ORDER BY removed_at, id").fetchall()
+    for r in rows:
+        log = row_to_log(r)
+        fmts = [f for f in (r["doc_pending_fmts"] or "").split(",") if f] or None
+        _track_pending(log["id"], documents.append_record(log, fmts))
 
 
 @app.get("/api/logs/today")
@@ -510,7 +536,12 @@ def rebuild(data: RebuildIn):
     with get_conn() as conn:
         rows = conn.execute("SELECT * FROM thaw_logs WHERE removed_at LIKE ? ORDER BY removed_at, id",
                             (f"{y:04d}-{m:02d}-%",)).fetchall()
-    return documents.rebuild_month(y, m, [row_to_log(r) for r in rows])
+    result = documents.rebuild_month(y, m, [row_to_log(r) for r in rows])
+    if not result["errors"]:
+        with get_conn() as conn:
+            conn.execute("UPDATE thaw_logs SET doc_pending = 0, doc_pending_fmts = NULL WHERE removed_at LIKE ?",
+                         (f"{y:04d}-{m:02d}-%",))
+    return result
 
 
 @app.post("/api/templates", dependencies=[Depends(require_admin)])

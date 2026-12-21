@@ -135,6 +135,8 @@ LOG_COLUMNS = {
     "label_edited": "INTEGER NOT NULL DEFAULT 0",
     "status": "TEXT NOT NULL DEFAULT 'open'",
     "closed_at": "TEXT",
+    "doc_pending": "INTEGER NOT NULL DEFAULT 0",       # a Word/Excel írás nem sikerült: pótolandó
+    "doc_pending_fmts": "TEXT",
 }
 
 
