@@ -13,7 +13,7 @@ from app import db
 PRODUCTS = [
     ("Szalámis-sajtos pizza wrap", "Pizza wrap", 8, 10, 0, None),
     ("Sonkás-sajtos pizza wrap", "Pizza wrap", 8, 10, 0, None),
-    ("Mozzarellás-szárított paradicsomos pizza wrap", "Pizza wrap", 8, 10, 0, "5995197000436"),
+    ("Mozzarellás-szárított paradicsomos pizza wrap", "Pizza wrap", 8, 10, 0, "5995197000436 8594010436918"),  # darab + karton
     ("Klasszikus grillkolbász", "Grillkolbász", 12, 4, 0, None),
     ("Sajtos grillkolbász", "Grillkolbász", 12, 4, 0, None),
     ("XXL magyaros csípős grillkolbász", "Grillkolbász", 12, 4, 0, None),

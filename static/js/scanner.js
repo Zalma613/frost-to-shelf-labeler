@@ -88,11 +88,13 @@ function cropTo(src, sw, sh, [cx, cy, frac], work) {
 }
 
 const DEG = Math.PI / 180;
+/** Termékkód-szerű-e: a kartonok QR-kódja és a szöveges kódok (pontot, szóközt, perjelet tartalmaznak) nem kellenek. */
+const plausible = (t) => /^[A-Za-z0-9\-_()\x1d]{4,}$/.test(String(t).trim());
 
 /** Megkeresi a vonalkódszerű területeket: sűrű, egy irányba rendezett élek (nem kell, hogy vízszintesek legyenek).
  *  Minden találathoz megadja a körülvevő téglalapot és a vonalak dőlésszögét (radián). */
-function locateBarcodes(src, sw, sh, minEn = 0.15, minCoh = 0.8) {
-  const W = 640, H = Math.max(1, Math.round(W * sh / sw)), B = 8;
+function locateBarcodes(src, sw, sh, minEn = 0.15, minCoh = 0.8, W = 640) {
+  const H = Math.max(1, Math.round(W * sh / sw)), B = 8;
   const c = document.createElement("canvas"); c.width = W; c.height = H;
   const g = c.getContext("2d", { willReadFrequently: true });
   g.drawImage(src, 0, 0, sw, sh, 0, 0, W, H);
@@ -114,30 +116,43 @@ function locateBarcodes(src, sw, sh, minEn = 0.15, minCoh = 0.8) {
     emax = Math.max(emax, en[k]);
   }
   if (emax < B * B * 200) return [];                                    // nincs elég kontraszt
-  const on = new Uint8Array(N);
-  for (let k = 0; k < N; k++) on[k] = en[k] > emax * minEn && coh[k] > minCoh ? 1 : 0;
-  const seen = new Uint8Array(N), comps = [];
-  for (let k0 = 0; k0 < N; k0++) {
-    if (!on[k0] || seen[k0]) continue;
-    const stack = [k0]; seen[k0] = 1;
-    let x0 = 1e9, y0 = 1e9, x1 = -1, y1 = -1, n = 0, sxx = 0, syy = 0, sxy = 0;
-    while (stack.length) {
-      const k = stack.pop(), x = k % bw, y = (k - x) / bw; n++;
-      x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
-      sxx += jxx[k]; syy += jyy[k]; sxy += jxy[k];
-      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {   // 2 blokknyi hézagot áthidal
-        const xx = x + dx, yy = y + dy;
-        if (xx < 0 || yy < 0 || xx >= bw || yy >= bh) continue;
-        const kk = yy * bw + xx;
-        if (on[kk] && !seen[kk]) { seen[kk] = 1; stack.push(kk); }
-      }
+  // Blokkonként a vonalak iránya: a függőleges-közeli (±40°) és a vízszintes-közeli osztályt külön vizsgáljuk, mert a szöveg-
+  // sorok (vízszintes élek) különben összeolvadnak a függőleges vonalakkal. A dőlt kódok az első osztályba esnek.
+  const ph = new Float32Array(N);
+  for (let k = 0; k < N; k++) ph[k] = 0.5 * Math.atan2(2 * jxy[k], jxx[k] - jyy[k]);
+  const fx = sw / (bw * B), fy = sh / (bh * B), out = [];
+  for (const cls of ["v", "h"]) {
+    const on = new Uint8Array(N);
+    for (let k = 0; k < N; k++) {
+      if (!(en[k] > emax * minEn && coh[k] > minCoh)) continue;
+      const a = Math.abs(ph[k]) / DEG;
+      on[k] = (cls === "v" ? a < 40 : a > 50) ? 1 : 0;
     }
-    if (n >= 8) comps.push({ n, x0, y0, x1, y1, phi: 0.5 * Math.atan2(2 * sxy, sxx - syy) });
+    const seen = new Uint8Array(N), comps = [];
+    for (let k0 = 0; k0 < N; k0++) {
+      if (!on[k0] || seen[k0]) continue;
+      const stack = [k0]; seen[k0] = 1;
+      let x0 = 1e9, y0 = 1e9, x1 = -1, y1 = -1, n = 0, sxx = 0, syy = 0, sxy = 0, sc = 0;
+      while (stack.length) {
+        const k = stack.pop(), x = k % bw, y = (k - x) / bw; n++; sc += coh[k];
+        x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+        sxx += jxx[k]; syy += jyy[k]; sxy += jxy[k];
+        for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {   // 2 blokknyi hézagot áthidal
+          const xx = x + dx, yy = y + dy;
+          if (xx < 0 || yy < 0 || xx >= bw || yy >= bh) continue;
+          const kk = yy * bw + xx;
+          if (on[kk] && !seen[kk]) { seen[kk] = 1; stack.push(kk); }
+        }
+      }
+      const bwid = x1 + 1 - x0, bhei = y1 + 1 - y0;
+      // egy vonalkód nem lehet az egész kép (szövegmező, táblázat): legfeljebb a kép fele, és legalább 6×2 blokk
+      if (n >= 8 && Math.max(bwid, bhei) <= Math.max(bw, bh) * 0.7 && Math.min(bwid, bhei) >= 2) comps.push({ n, x0, y0, x1, y1, phi: 0.5 * Math.atan2(2 * sxy, sxx - syy), score: (sc / n) * (n / (bwid * bhei)) });
+    }
+    for (const q of comps.sort((p, q2) => q2.n - p.n).slice(0, 3)) {
+      out.push({ x: q.x0 * B * fx, y: q.y0 * B * fy, w: (q.x1 + 1 - q.x0) * B * fx, h: (q.y1 + 1 - q.y0) * B * fy, phi: q.phi, score: q.score });
+    }
   }
-  const fx = sw / (bw * B), fy = sh / (bh * B);
-  return comps.sort((p, q) => q.n - p.n).slice(0, 3).map((q) => ({
-    x: q.x0 * B * fx, y: q.y0 * B * fy, w: (q.x1 + 1 - q.x0) * B * fx, h: (q.y1 + 1 - q.y0) * B * fy, phi: q.phi,
-  }));
+  return out;
 }
 
 /** A területet „kiegyenesíti”: úgy forgatja, hogy a vonalak függőlegesek legyenek (phi = a becsült dőlés, radián). */
@@ -156,7 +171,7 @@ function deskew(src, r, phi) {
 /** Dőlésszög-finomítás: kis felbontáson végigpróbál szögeket; ott a legélesebb a vonalak oszlopprofilja,
  *  ahol a kód valóban függőleges (a gradiens-alapú becslést a perspektíva és a képzaj eltéríti). */
 function bestAngle(src, r, phi0) {
-  const side0 = Math.ceil(Math.hypot(r.w, r.h) * 1.15), S = Math.min(300, side0), f = S / side0;
+  const side0 = Math.ceil(Math.hypot(r.w, r.h) * 1.15), S = Math.min(520, side0), f = S / side0;
   const c = document.createElement("canvas"); c.width = c.height = S;
   const g = c.getContext("2d", { willReadFrequently: true });
   const cx = r.x + r.w / 2, cy = r.y + r.h / 2;
@@ -173,8 +188,9 @@ function bestAngle(src, r, phi0) {
     return v;
   };
   let best = phi0, bs = -1;
-  for (let dd = -8; dd <= 8; dd += 2) { const sc = score(phi0 + dd * DEG); if (sc > bs) { bs = sc; best = phi0 + dd * DEG; } }
-  for (let dd = -1.5; dd <= 1.5; dd += 1) { const sc = score(best + dd * DEG); if (sc > bs) { bs = sc; best = best + dd * DEG; } }
+  for (let dd = -9; dd <= 9; dd += 1.5) { const sc = score(phi0 + dd * DEG); if (sc > bs) { bs = sc; best = phi0 + dd * DEG; } }
+  const c0 = best;
+  for (let dd = -1.25; dd <= 1.25; dd += 0.5) { const sc = score(c0 + dd * DEG); if (sc > bs) { bs = sc; best = c0 + dd * DEG; } }
   return best;
 }
 
@@ -263,19 +279,39 @@ async function decodeFrame(src, sw, sh, decode, alive = () => true, budget = 350
   const work = document.createElement("canvas");
   const tries = [];
   let regions = [];
-  try { regions = [...locateBarcodes(src, sw, sh), ...locateBarcodes(src, sw, sh, 0.06, 0.6)]; } catch { /* marad a rács */ }
+  try {   // két felbontáson és háromféle szigorúsággal keres: a nagy felbontás a kis, távoli kódot, a durva a nagyot találja meg
+    const hi = Math.min(1600, sw);
+    regions = [...locateBarcodes(src, sw, sh), ...locateBarcodes(src, sw, sh, 0.1, 0.75, hi), ...locateBarcodes(src, sw, sh, 0.05, 0.7, hi),
+               ...locateBarcodes(src, sw, sh, 0.06, 0.6)];
+  } catch { /* marad a rács */ }
   // Minden területhez szögsor: a finomított dőlés körül sűrűn (a kód életlenül csak ~±1°-os ablakban olvasható),
   // vízszintes vonalaknál 180°-os fordítással is. Először a fekete-fehér, utána a szürkeárnyalatos változatok.
-  const specs = [];
+  // a közel azonos területeket egynek vesszük (a különböző felbontású keresések ugyanazt találhatják)
+  const uniq = [];
   for (const r of regions) {
-    const pad = Math.max(r.w, r.h) * 0.15;
-    const big = { x: Math.max(0, r.x - pad), y: Math.max(0, r.y - pad), w: Math.min(sw, r.w + 2 * pad), h: Math.min(sh, r.h + 2 * pad) };
+    const dup = uniq.some((q) => { const ix = Math.max(0, Math.min(q.x + q.w, r.x + r.w) - Math.max(q.x, r.x)), iy = Math.max(0, Math.min(q.y + q.h, r.y + r.h) - Math.max(q.y, r.y));
+      return ix * iy > 0.6 * Math.min(q.w * q.h, r.w * r.h); });
+    if (!dup) uniq.push(r);
+  }
+  // a vonalkódhoz leginkább hasonló (1,3–7 oldalarányú, nem túl kicsi) területek kerülnek előre
+  const likeness = (r) => { const ar = Math.max(r.w, r.h) / Math.max(1, Math.min(r.w, r.h)); return (ar >= 1.3 && ar <= 7 ? 0 : 1) * 10 - (r.score || 0); };
+  uniq.sort((p, q) => likeness(p) - likeness(q));
+  const perRegion = uniq.slice(0, 8).map((r) => {
+    const out = [];
+    const mk = (pf) => { const pad = Math.max(r.w, r.h) * pf; return { x: Math.max(0, r.x - pad), y: Math.max(0, r.y - pad), w: Math.min(sw, r.w + 2 * pad), h: Math.min(sh, r.h + 2 * pad) }; };
+    const bigs = [mk(0.15), mk(0.5)];       // szűk (a szomszédos QR/szöveg nélkül) és tág (ha a kód szélesebb a talált résznél)
     let phi = r.phi;
-    try { phi = bestAngle(src, big, r.phi); } catch { /* marad a becslés */ }
-    const list = [[phi, 0], [phi, Math.PI]];
-    for (const dd of [0.5, -0.5, 1, -1, 1.5, -1.5, 2, -2, 3, -3, 5, -5]) list.push([phi + dd * DEG, 0]);
-    if (Math.abs(phi - r.phi) > 1.5 * DEG) for (const dd of [0, 1, -1]) list.push([r.phi + dd * DEG, 0]);
-    for (const [ph, dp] of list) specs.push({ big, ang: ph + dp });
+    try { phi = bestAngle(src, bigs[0], r.phi); } catch { /* marad a becslés */ }
+    const angs = [[phi, 0], [phi, Math.PI]];
+    for (const dd of [0.5, -0.5, 1, -1, 1.5, -1.5, 2, -2, 3, -3, 5, -5]) angs.push([phi + dd * DEG, 0]);
+    if (Math.abs(phi - r.phi) > 1.5 * DEG) for (const dd of [0, 1, -1]) angs.push([r.phi + dd * DEG, 0]);
+    for (const [ph, dp] of angs) for (const big of bigs) out.push({ big, ang: ph + dp });
+    return out;
+  });
+  // szögszint szerint sorban: előbb minden terület a legvalószínűbb szöggel, aztán a következő szögekkel (így nem ragad egy területnél)
+  const specs = [];
+  for (const group of [perRegion.slice(0, 3), perRegion.slice(3)]) {
+    for (let i = 0; i < 40; i++) for (const list of group) for (let j = 0; j < 2; j++) if (list[i * 2 + j]) specs.push(list[i * 2 + j]);
   }
   for (const gray of [false, true]) {
     for (const sp of specs) {
@@ -301,7 +337,7 @@ async function decodeFrame(src, sw, sh, decode, alive = () => true, budget = 350
       if (!out) continue;
       for (const item of Array.isArray(out) ? out : [out]) {
         const cv = typeof item === "function" ? item() : item;
-        const t = await decode(cv); if (t) return t;
+        const t = await decode(cv); if (t && plausible(t)) return t;
       }
     } catch { /* következő kivágás */ }
     await new Promise((r) => setTimeout(r, 0));    // a felület ne akadjon
@@ -310,10 +346,10 @@ async function decodeFrame(src, sw, sh, decode, alive = () => true, budget = 350
 }
 
 /** Tesztekhez: egy állóképet fejt meg ugyanazzal az eljárással, mint az élő kamera. */
-export async function scanImageForTest(canvas) {
+export async function scanImageForTest(canvas, budget = 3500) {
   ensureOverlay();
   decoder = decoder || await makeDecoder();
-  return decodeFrame(canvas, canvas.width, canvas.height, decoder);
+  return decodeFrame(canvas, canvas.width, canvas.height, decoder, () => true, budget);
 }
 
 /** Folyamatos fókusz; ha a kamera hardveres nagyítást tud, a lépcsőit a háttérben végigjárja. */
