@@ -707,3 +707,12 @@ def test_name_override_spaced_or_compact_date_rejected(client, name):
 def test_name_override_with_count_still_ok(client):
     pid = _prod(client)
     assert client.post("/api/thaw", json={"product_id": pid, "name_override": "Marhás wrap 2 db"}).status_code == 201
+
+
+def test_a4_print_mode_settings(client):
+    assert client.put("/api/settings", json={"values": {"print_mode": "a4", "a4_cols": "3", "a4_rows": "8"}}).status_code == 200
+    s = client.get("/api/settings").json()
+    assert s["print_mode"] == "a4" and s["a4_cols"] == "3" and s["a4_rows"] == "8"
+    assert client.put("/api/settings", json={"values": {"a4_cols": "0"}}).status_code == 400
+    assert client.put("/api/settings", json={"values": {"a4_rows": "99"}}).status_code == 400
+    assert client.put("/api/settings", json={"values": {"print_mode": "nope"}}).status_code == 400

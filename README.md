@@ -72,6 +72,8 @@ Ezután a további frissítéseket a felület jelzi.
 
 ## Nyomtatás (Beállítások → Nyomtatás)
 
+**A4 matricalap (csak teszthez, amíg nincs címkenyomtató):** a „Csatlakozás módja” legyen „A4 matricalap”, és add meg az oszlopok és sorok számát (alap: 3×8). A mentés a böngésző nyomtatási ablakát nyitja meg, a matricák rácsban, A4-es lapon vannak (a nyomtatási ablakban a „Méretezés: 100%” / „Margó: nincs” legyen). A program megjegyzi a következő szabad helyet, így részben használt lapot is újra be lehet tenni; a Beállításokban az „Új lap” gomb újrakezdi az elsőtől. A hely böngészőnként tárolódik.
+
 | Mód | Mikor használd |
 | --- | --- |
 | **Bluetooth a böngészőből** | Androidos telefon vagy tablet Chrome-mal (iPhone-on a Bluefy böngésző). Koppints a fejléc piros **Csatlakozás** gombjára. |

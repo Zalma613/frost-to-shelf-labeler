@@ -71,7 +71,9 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "label_brand_mark": "1",          # 0|1 – kis márkajel a sarokban (40×20 mm-nél kisebb címkén nem kerül rá)
     "label_width_mm": "40",
     "label_height_mm": "20",
-    "print_mode": "bluetooth",        # bluetooth | usb | ble_server | none
+    "print_mode": "bluetooth",        # bluetooth | usb | ble_server | a4 | none
+    "a4_cols": "3",                   # A4 matricalap: oszlopok száma (csak A4 módban)
+    "a4_rows": "8",                   # A4 matricalap: sorok száma
     "serial_port": "",
     "ble_name": "B1",
     "print_density": "3",             # 1..5

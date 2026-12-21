@@ -216,7 +216,7 @@ class SettingsIn(BaseModel):
 
 
 PUBLIC_SETTING_KEYS = {
-    "label_width_mm", "label_height_mm", "print_mode", "serial_port", "ble_name", "print_density",
+    "label_width_mm", "label_height_mm", "print_mode", "a4_cols", "a4_rows", "serial_port", "ble_name", "print_density",
     "label_rotate_180", "label_pad_to_head", "allow_learning_without_pin",
     "seq_reset", "time_rounding", "label_template", "label_watermark", "label_brand_mark", "ask_qty_on_scan",
 }
@@ -643,7 +643,7 @@ def write_settings(data: SettingsIn, request: Request, x_admin_pin: Optional[str
         raise HTTPException(400, "Érvénytelen sorszám-újrakezdési mód.")
     if "time_rounding" in vals and vals["time_rounding"] not in logic.ROUNDING_MODES:
         raise HTTPException(400, "Érvénytelen kerekítési mód.")
-    for k, lo, hi in (("print_density", 1, 5), ("label_width_mm", 10, 50), ("label_height_mm", 5, 100)):
+    for k, lo, hi in (("a4_cols", 1, 8), ("a4_rows", 1, 20), ("print_density", 1, 5), ("label_width_mm", 10, 50), ("label_height_mm", 5, 100)):
         if k in vals:
             try:
                 ok = lo <= int(float(vals[k])) <= hi
@@ -655,7 +655,7 @@ def write_settings(data: SettingsIn, request: Request, x_admin_pin: Optional[str
     _no_date_in_template(vals.get("label_template"))
     if len(vals.get("label_template", "")) > 300:
         raise HTTPException(400, "A matricasablon legfeljebb 300 karakter lehet.")
-    if "print_mode" in vals and vals["print_mode"] not in ("bluetooth", "usb", "ble_server", "none"):
+    if "print_mode" in vals and vals["print_mode"] not in ("bluetooth", "usb", "ble_server", "a4", "none"):
         raise HTTPException(400, "Érvénytelen nyomtatási mód.")
     for k in ("label_rotate_180", "label_pad_to_head", "allow_learning_without_pin", "label_watermark", "label_brand_mark", "ask_qty_on_scan"):
         if k in vals and vals[k] not in ("0", "1"):

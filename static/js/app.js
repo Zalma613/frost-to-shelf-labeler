@@ -184,7 +184,7 @@ function updatePrinterBtn(just = false) {
     st = printer.busy ? "busy" : printer.connected ? "on" : "off";
     label = printer.busy ? "Nyomtat…" : printer.connected ? "B1 csatlakozva" : "Csatlakoztatás";
   } else {
-    label = { usb: "USB-nyomtató", ble_server: "Szerver Bluetooth", none: "Nyomtatás kikapcsolva" }[mode] || label;
+    label = { usb: "USB-nyomtató", ble_server: "Szerver Bluetooth", a4: "A4 lap", none: "Nyomtatás kikapcsolva" }[mode] || label;
   }
   b.dataset.state = st;
   b.classList.toggle("just", just);
@@ -209,10 +209,48 @@ async function ensurePrinterReady() {
   await printer.connect();
 }
 
+// --- A4 matricalap (teszt): a matricák rácsban, a böngésző nyomtatójával ---
+const a4Next = () => Math.max(1, parseInt(localStorage.getItem("a4Next") || "1", 10) || 1);
+function a4Show() { const el = $("#a4Next"); if (el) el.textContent = String(a4Next()); }
+$("#a4Reset")?.addEventListener("click", () => { localStorage.setItem("a4Next", "1"); a4Show(); });
+/** A matricák egymás után töltik a lap szabad helyeit; a lap tetejétől a következő szabad helytől indul. */
+function printA4(canvas, qty, s) {
+  const cols = Math.min(8, Math.max(1, parseInt(s.a4_cols, 10) || 3)), rows = Math.min(20, Math.max(1, parseInt(s.a4_rows, 10) || 8));
+  const per = cols * rows, start = (a4Next() - 1) % per;
+  const img = `<img src="${canvas.toDataURL("image/png")}" alt="">`;
+  const total = start + qty, pages = Math.ceil(total / per);
+  let html = "";
+  for (let p = 0; p < pages; p++) {
+    let cells = "";
+    for (let i = 0; i < per; i++) { const n = p * per + i; cells += `<div class="c">${n >= start && n < total ? img : ""}</div>`; }
+    html += `<div class="p">${cells}</div>`;
+  }
+  const doc = `<!doctype html><html><head><meta charset="utf-8"><title>Matricák</title><style>
+    @page{size:A4;margin:0} *{box-sizing:border-box} body{margin:0}
+    .p{width:210mm;height:297mm;display:grid;grid-template-columns:repeat(${cols},1fr);grid-template-rows:repeat(${rows},1fr);break-after:page}
+    .p:last-child{break-after:auto} .c{display:flex;align-items:center;justify-content:center;overflow:hidden;padding:2mm}
+    img{max-width:100%;max-height:100%;image-rendering:pixelated}</style></head><body>${html}</body></html>`;
+  const f = document.createElement("iframe");
+  f.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0";
+  f.srcdoc = doc;
+  f.onload = () => {
+    f.contentWindow.focus(); f.contentWindow.print();
+    setTimeout(() => f.remove(), 60000);
+  };
+  document.body.appendChild(f);
+  localStorage.setItem("a4Next", String((total % per) + 1)); a4Show();
+}
+
 /** Kinyomtatja a sorokat; onProgress 0..1. false = a nyomtatás ki van kapcsolva. */
 async function printLines(lines, qty, onProgress = () => {}) {
   const s = state.settings;
   if (s.print_mode === "none") return false;
+  if (s.print_mode === "a4") {
+    onProgress(0.3);
+    printA4(renderLabel(document.createElement("canvas"), lines, s), qty, s);
+    onProgress(1);
+    return true;
+  }
   const pc = toPrintCanvas(renderLabel(document.createElement("canvas"), lines, s), s);
   if (s.print_mode === "bluetooth") {
     updatePrinterBtn();
@@ -857,6 +895,7 @@ async function fillSettingsForm() {
 }
 /** Csak a kiválasztott nyomtatási módhoz tartozó mezők látszanak; a méret csak „Egyéni” esetén írható. */
 function syncSettingsVisibility() {
+  a4Show();
   const f = $("#settingsForm"), mode = f.elements.print_mode.value;
   $$("[data-show]", f).forEach((el) => el.classList.toggle("hidden", !el.dataset.show.split(" ").includes(mode)));
   const custom = f.elements.label_size.value === "custom";

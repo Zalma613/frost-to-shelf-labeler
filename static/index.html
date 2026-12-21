@@ -258,9 +258,13 @@
                 <option value="bluetooth">Bluetooth (telefon / tablet)</option>
                 <option value="usb">USB a szerver gépen</option>
                 <option value="ble_server">Bluetooth a szerver gépen</option>
+                <option value="a4">A4 matricalap (teszt, böngészőből)</option>
                 <option value="none">Nincs nyomtatás</option>
               </select>
             </label>
+            <label class="field" data-show="a4"><span>Oszlop a lapon</span><input name="a4_cols" class="input" type="number" min="1" max="8" inputmode="numeric"></label>
+            <label class="field" data-show="a4"><span>Sor a lapon</span><input name="a4_rows" class="input" type="number" min="1" max="20" inputmode="numeric"></label>
+            <div class="field full" data-show="a4"><p class="muted">Következő szabad hely: <b id="a4Next">1</b>. <button type="button" id="a4Reset" class="btn btn-quiet btn-sm">Új lap</button></p></div>
             <label class="field" data-show="usb"><span>Soros port (USB)</span><select name="serial_port" class="input"><option value="">Válassz portot</option></select></label>
             <label class="field" data-show="bluetooth ble_server"><span>Bluetooth-név</span><input name="ble_name" class="input"></label>
           </fieldset>
