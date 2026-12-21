@@ -129,3 +129,8 @@ A megerősítő képernyőn a gyári lejárat mellett a kamera gombbal a csomago
 A kamera gyenge fényben vakut kapcsol (ahol a böngésző engedi; iPhone-on nincs), az életlen képkockákat kihagyja, és ahol lehet, éles állóképet kér a kamerától.
 
 A papír napló adataihoz a termékeknél megadható a **Napló-csoport** és a **Betűjel**, a selejt darabszám utólag rögzíthető (`POST /api/logs/{id}/waste`). A havi Word/Excel napló kinézete nem változott.
+
+## Olvasás és nyomtatás a szerver gépén
+
+A telefon csak vékony kliens: a kamera képét a szerverre küldi (`/api/scan`), ott a **zxing-cpp** olvassa a vonalkódot, a **RapidOCR** a lejáratot (mindkettő `pip install -r requirements.txt`, internet nélkül fut). Ha a szerver nem éri el ezeket, a telefon a böngészőbe épített (lassabb) olvasóra esik vissza.
+A nyomtatás is a gépen történik: az A4 lapot a szerver állítja össze és küldi az alapértelmezett nyomtatóra (`/api/print-a4`), a matricát az USB / szerver-Bluetooth nyomtatja. Telefonról a „Bluetooth” mód is a szerver Bluetooth-ját használja.

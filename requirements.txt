@@ -8,6 +8,9 @@ tzdata>=2024.1
 # Szerveroldali nyomtatáshoz (USB / szerver Bluetooth):
 pyserial>=3.5
 bleak>=0.22
+# Szerveroldali vonalkód- és lejárat-olvasás (a telefon képet küld, a gép olvassa):
+zxing-cpp>=2.2
+rapidocr-onnxruntime>=1.2
 # HTTPS tanúsítvány generálásához (make_cert.py):
 cryptography>=42
 # Tesztekhez:

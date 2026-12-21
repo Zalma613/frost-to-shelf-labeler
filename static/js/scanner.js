@@ -2,7 +2,7 @@
 // a helyben tárolt html5-qrcode könyvtár; mindkettőt a saját kivágó/nagyító hurok táplálja. Nincs CDN, internet nélkül is működik.
 
 const FORMATS = ["ean_13", "ean_8", "code_128", "upc_a", "upc_e", "itf", "code_39", "data_matrix", "qr_code"];
-import { readExpiry, preloadOcr } from "./ocr.js";
+import { readExpiry as localExpiry } from "./ocr.js";
 const H5_URL = "/static/vendor/html5-qrcode.min.js";
 
 const stats = { fps: 0, frames: 0, tries: 0, regions: 0, sharp: 0, mean: 0, err: "", mode: "", dec: "", size: "" };
@@ -446,6 +446,36 @@ async function getStream() {
   }
 }
 
+// --- Szerveroldali olvasás: a telefon képet küld, a gép dekódol (gyorsabb és erősebb). Ha a szerver nem éri el, helyben olvasunk. ---
+let serverOk = null, serverRetry = 0;
+async function serverScan(canvas, mode) {
+  if (serverOk === false && performance.now() < serverRetry) return null;
+  const k = Math.min(1, 1600 / Math.max(canvas.width, canvas.height));
+  const c = document.createElement("canvas"); c.width = Math.round(canvas.width * k); c.height = Math.round(canvas.height * k);
+  c.getContext("2d").drawImage(canvas, 0, 0, c.width, c.height);
+  try {
+    const r = await fetch("/api/scan", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ image: c.toDataURL("image/jpeg", 0.85), mode }) });
+    if (!r.ok) throw new Error(String(r.status));
+    serverOk = true; stats.dec = "szerver";
+    return await r.json();
+  } catch (e) { serverOk = false; serverRetry = performance.now() + 60000; stats.err = `szerver: ${e?.message || e}`; return null; }
+}
+
+/** Lejárat egy képből: előbb a szerver, ha az nem érhető el, a böngészőbeli szövegfelismerő. */
+export async function readExpiry(src, sw, sh) {
+  const sr = await serverScan(src, "expiry");
+  if (sr) return { date: sr.date, text: sr.text };
+  return localExpiry(src, sw, sh);
+}
+
+/** Lejárat-olvasás a hurokban: a szerver az egész képet nézi, a helyi olvasó váltakozva nagyított kivágásokat. */
+async function readExpiry2(f, crop) {
+  const sr = await serverScan(f, "expiry");
+  if (sr) return { date: sr.date };
+  return localExpiry(f, f.width, f.height, crop);
+}
+
 const debugOn = () => localStorage.getItem("scanDebug") === "1";
 function showDebug() {
   if (!dbgEl) return;
@@ -467,6 +497,8 @@ async function onPhoto() {
     const c = document.createElement("canvas"); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
     c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
     if (stats.mode === "code") {
+      const sr = await serverScan(c, "code");
+      if (sr?.code) { lastFrame = c; return finish(sr.code); }
       decoder = decoder || await makeDecoder();
       const t = await decodeFrame(c, c.width, c.height, decoder, () => !!resolveFn, 9000);
       if (t) { lastFrame = c; return finish(t); }
@@ -486,11 +518,10 @@ async function startCamera(mode) {
   stream = await getStream();
   video.srcObject = stream;
   await video.play();
-  if (mode === "code") decoder = decoder || await makeDecoder();
   const trk = setupTrack();   // a nagyítást/lencsét nem váltogatjuk: iPhone-on ettől ugrálna a kamera
   let miss = 0, best = 0, skipped = 0, dark = 0, lastStill = performance.now(), seen = null;
   const alive = () => !!resolveFn;
-  let fpsT = performance.now(), fpsN = 0, round = 0;
+  let fpsT = performance.now(), fpsN = 0, round = 0, localTick = 0;
   stats.mode = mode; stats.dec = mode === "code" ? ("BarcodeDetector" in window ? "BarcodeDetector" : "html5-qrcode") : "OCR";
   stats.frames = 0; stats.tries = 0; stats.err = "";
   const loop = async () => {
@@ -515,10 +546,15 @@ async function startCamera(mode) {
           }
           for (const f of frames) {
             if (mode === "code") {
-              const t = await decodeFrame(f, f.width, f.height, decoder, alive);
-              if (t) { lastFrame = f; return finish(t); }
+              const sr = await serverScan(f, "code");
+              if (sr?.code) { lastFrame = f; return finish(sr.code); }
+              if (!sr || ++localTick % 4 === 0) {            // a szerver nem érhető el (vagy néha kiegészítésként): helyi olvasás
+                decoder = decoder || await makeDecoder();
+                const t = await decodeFrame(f, f.width, f.height, decoder, alive);
+                if (t) { lastFrame = f; return finish(t); }
+              }
             } else {
-              const r = await readExpiry(f, f.width, f.height, OCR_CROPS[round++ % OCR_CROPS.length]).catch((e) => { stats.err = String(e?.message || e); return null; });
+              const r = await readExpiry2(f, OCR_CROPS[round++ % OCR_CROPS.length]).catch((e) => { stats.err = String(e?.message || e); return null; });
               if (r?.date) { if (seen === r.date) return finish({ date: r.date }); seen = r.date; }   // kétszer ugyanaz: elfogadjuk
             }
             if (!alive()) return;
@@ -565,7 +601,7 @@ async function openScanner(mode, title) {
 }
 
 /** Megnyitja a kamerát; a beolvasott kódot (vagy null-t) adja vissza. */
-export function scanBarcode() { preloadOcr(); return openScanner("code"); }   // a szövegfelismerő közben betöltődik
+export function scanBarcode() { return openScanner("code"); }
 
 /** Megnyitja a kamerát a csomagolásra nyomtatott lejárat olvasásához; "YYYY-MM-DD" vagy null. */
 export async function scanExpiry() {

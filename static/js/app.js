@@ -1,7 +1,6 @@
 import { renderLabel, toPrintCanvas, canvasToRows } from "./label.js";
 import { NiimbotBle } from "./niimbot.js";
-import { scanBarcode, scanExpiry, takeLastFrame } from "./scanner.js";
-import { readExpiry, preloadOcr } from "./ocr.js";
+import { scanBarcode, scanExpiry, takeLastFrame, readExpiry } from "./scanner.js";
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -362,7 +361,6 @@ $("#cExpYes").addEventListener("click", () => setSuggest(null));
 $("#cExpNo").addEventListener("click", () => { $("#cExpiry").value = ""; setSuggest(null); });
 $("#cExpiry").addEventListener("input", () => setSuggest(null));
 $("#cExpScan").addEventListener("click", async () => {
-  preloadOcr();
   try { const d = await scanExpiry(); if (d) suggestExpiry(d); } catch (e) { toast(e?.message || String(e), "err"); }
 });
 

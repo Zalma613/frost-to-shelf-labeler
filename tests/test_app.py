@@ -847,3 +847,36 @@ def test_print_a4_without_printer_reports_error(client, monkeypatch, tmp_path):
     buf = io.BytesIO(); Image.new("1", (320, 160), 0).save(buf, "PNG")
     r = client.post("/api/print-a4", json={"image": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode(), "quantity": 1})
     assert r.status_code == 503
+
+
+def test_server_expiry_parser():
+    from datetime import date
+    from app import vision
+    t = date(2026, 12, 21)
+    for text, want in [("EXP 08.11.2027", "2027-11-08"), ("08112027", "2027-11-08"), ("2027.11.08.", "2027-11-08"),
+                       ("Gyártva 01.06.2026 Lejár 01.12.2027", "2027-12-01"), ("O8.11.2027", "2027-11-08"),
+                       ("30.02.2027", None), ("08.11.1999", None), ("5995197000436", None)]:
+        assert vision.parse_expiry(text, t) == want, text
+
+
+def test_scan_endpoint_reads_real_photo(client):
+    pytest.importorskip("zxingcpp")
+    import base64, pathlib
+    raw = (pathlib.Path(__file__).parent / "scan" / "gs1_screen_photo.jpg").read_bytes()
+    img = "data:image/jpeg;base64," + base64.b64encode(raw).decode()
+    r = client.post("/api/scan", json={"image": img, "mode": "code"})
+    assert r.status_code == 200 and r.json()["code"] == "(01)05998003167132(17)271116(10)26320(20)01"
+    parsed = client.post("/api/parse-barcode", json={"code": r.json()["code"]}).json()
+    assert parsed["factory_expiry"] == "2027-11-16" and parsed["code"] == "05998003167132"
+
+
+def test_scan_endpoint_falls_back_when_unavailable(client, monkeypatch):
+    import base64, io
+    from PIL import Image
+    from app import vision
+    def boom(*_a, **_k):
+        raise vision.VisionUnavailable("teszt")
+    monkeypatch.setattr(vision, "read_codes", boom)
+    buf = io.BytesIO(); Image.new("RGB", (50, 50), "white").save(buf, "PNG")
+    r = client.post("/api/scan", json={"image": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()})
+    assert r.status_code == 503

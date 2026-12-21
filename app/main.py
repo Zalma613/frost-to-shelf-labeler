@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import a4, db, documents, logic, netinfo, printer
+from . import a4, db, documents, logic, netinfo, printer, vision
 from .db import BASE_DIR, RESOURCE_DIR, DATA_DIR, get_conn, get_settings, init_db, row_to_log, row_to_product
 
 @asynccontextmanager
@@ -725,6 +725,31 @@ async def print_image(data: PrintImageIn):
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(503, f"Nyomtatási hiba: {exc}")
     return {"ok": True}
+
+
+class ScanIn(BaseModel):
+    image: str
+    mode: Literal["code", "expiry"] = "code"
+
+
+@app.post("/api/scan")
+async def scan_image(data: ScanIn):
+    """A telefon képkockát küld, a vonalkódot / lejáratot a szerver olvassa ki (zxing-cpp, RapidOCR)."""
+    if len(data.image) > 6 * 1024 * 1024:
+        raise HTTPException(400, "Túl nagy kép.")
+    try:
+        img = printer.decode_data_url(data.image)
+        img.load()
+    except Exception:  # noqa: BLE001
+        raise HTTPException(400, "A kép nem olvasható.")
+    try:
+        if data.mode == "code":
+            codes = await asyncio.to_thread(vision.read_codes, img)
+            return {"codes": codes, "code": codes[0] if codes else None}
+        r = await asyncio.to_thread(vision.read_expiry, img)
+        return {"date": r["date"], "text": r["text"]}
+    except vision.VisionUnavailable as exc:
+        raise HTTPException(503, f"A szerveroldali olvasó nem érhető el: {exc}")
 
 
 @app.post("/api/print-a4")
