@@ -3,7 +3,6 @@ name: Windows telepítő
 on:
   push:
     tags: ["v*"]          # pl. git tag v1.0.0 && git push --tags -> GitHub Release
-    branches: ["claude/project-thread-r9ani3"]   # ideiglenes: próbaépítés, merge előtt töröljük
   workflow_dispatch:       # kézi indítás: csak az artifactot építi, release nélkül
 
 permissions:
