@@ -541,3 +541,20 @@ def test_edited_label_requires_preview_ids(client):
     assert r.status_code == 400 and "előnézet" in r.json()["detail"]
     r = _edit(client, pid, ["Kód 1 x", prev["fog"]], prev)                                            # elavult azonosítóval
     assert r.status_code == 409
+
+
+def test_static_cache_headers_and_version(client, tmp_path, monkeypatch):
+    r = client.get("/static/js/app.js")
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-cache"
+    assert client.get("/static/vendor/html5-qrcode.min.js").headers["cache-control"] == "public, max-age=604800"
+    v1 = client.get("/api/version").json()["version"]
+    assert v1 == client.get("/api/version").json()["version"]                     # stabil két hívás között
+    from app import main
+    assert main.compute_version() == v1
+    fake = tmp_path / "static"
+    fake.mkdir()
+    (fake / "a.js").write_text("1")
+    monkeypatch.setattr(main, "STATIC_DIR", fake)
+    changed = main.compute_version()
+    (fake / "a.js").write_text("2")
+    assert changed != main.compute_version() != v1

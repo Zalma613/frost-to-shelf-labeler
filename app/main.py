@@ -1,6 +1,7 @@
 """FastAPI alkalmazás: REST API + statikus frontend."""
 from __future__ import annotations
 
+import hashlib
 import re
 import sqlite3
 import time
@@ -665,6 +666,37 @@ async def _value_error(_req, exc: ValueError):
 # ---------------------------------------------------------------------------
 # Frontend
 # ---------------------------------------------------------------------------
+
+def compute_version() -> str:
+    """Az app/ és static/ fájlok tartalmából számolt hash: a kód frissítésekor megváltozik."""
+    h = hashlib.sha1()
+    for root in (BASE_DIR / "app", STATIC_DIR):
+        for f in sorted(p for p in root.rglob("*") if p.is_file() and "__pycache__" not in p.parts):
+            h.update((root.name + "/" + f.relative_to(root).as_posix()).encode())
+            h.update(f.read_bytes())
+    return h.hexdigest()[:12]
+
+
+APP_VERSION = compute_version()
+
+
+@app.get("/api/version")
+def version():
+    return {"version": APP_VERSION}
+
+
+@app.middleware("http")
+async def static_cache_headers(request: Request, call_next):
+    """A böngésző minden betöltéskor újraellenőrzi (ETag, 304) a felületet, így frissítés után nem fut a régi JS.
+    A vendor/ alatti, ritkán változó könyvtárak hosszan gyorsítótárazhatók."""
+    response = await call_next(request)
+    path = request.url.path
+    if path.startswith("/static/vendor/"):
+        response.headers["Cache-Control"] = "public, max-age=604800"
+    elif path.startswith("/static/") or path == "/":
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
 
 @app.get("/", include_in_schema=False)
 def index():

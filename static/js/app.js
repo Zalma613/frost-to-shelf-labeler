@@ -19,6 +19,21 @@ const printer = new NiimbotBle();
 // ---------------------------------------------------------------------------
 const pin = () => sessionStorage.getItem("adminPin") || "";
 
+// Új verzió jelzése: a szerver kódjának hash-e változik frissítéskor (nem töltünk újra magunktól)
+let knownVersion = null;
+async function checkVersion() {
+  try {
+    const v = (await (await fetch("/api/version", { cache: "no-store" })).json()).version;
+    if (knownVersion === null) knownVersion = v;
+    else if (v !== knownVersion) $("#updateBar").classList.remove("hidden");
+  } catch { /* offline: a másik jelzés kezeli */ }
+}
+$("#updateBar").addEventListener("click", async () => {
+  if (isDirty() && (await ask({ title: "Mentetlen munka", text: "Frissítéskor elvesznek a mentetlen módosítások.", buttons: ["Maradok", "Frissítek"], kind: "err", danger: 1, cancel: 0 })) !== 1) return;
+  location.reload();
+});
+setInterval(checkVersion, 5 * 60 * 1000);
+
 // Szerver-elérhetőség: hálózati hibánál piros sáv, amíg a /api/settings ping újra sikeres nem lesz (10 s-onként)
 let offline = false, offlineTimer = null;
 function setOffline(on) {
@@ -879,6 +894,7 @@ setInterval(() => { if (state.view === "home" && !document.hidden) loadToday(); 
   try {
     state.settings = await api("/api/settings");
     printer.namePrefix = state.settings.ble_name || "B1";
+    checkVersion();
     await loadLogo();
     await loadProducts();
   } catch (e) { toast(`Nincs kapcsolat a szerverrel: ${e.message}`, "err"); }
