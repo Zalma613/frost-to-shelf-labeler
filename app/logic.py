@@ -271,6 +271,8 @@ DATE_ANY = re.compile(
     rf"|(?<!\d)\d{{1,2}}\.?\s*{_MON}{_E}",                      # szám + hónapnév (31 dec, 5. szept)
     re.IGNORECASE)
 _SLASH = re.compile(r"(?<![\d/])(\d{1,2})\s*/\s*(\d{1,2})(?![\d/])")
+_SPACED = re.compile(r"(?<!\d)(\d{4})\s+(\d{1,2})\s+(\d{1,2})(?!\d)|(?<!\d)(\d{1,2})\s+(\d{1,2})\s+(\d{4})(?!\d)")
+_COMPACT8 = re.compile(r"(?<!\d)(20\d{2})(\d{2})(\d{2})(?!\d)")
 _DOTS = re.compile(r"(?<![\d.])(\d{1,2})\.\s?(\d{1,2})\.(?!\d)")
 
 
@@ -282,6 +284,13 @@ def looks_like_date(text: str) -> bool:
     for m in _SLASH.finditer(text):               # 12/31, 31/12 igen; 1/2, 3/4 nem (törtek)
         a, b = int(m.group(1)), int(m.group(2))
         if (a > 12 and a <= 31 and 1 <= b <= 12) or (b > 12 and b <= 31 and 1 <= a <= 12):
+            return True
+    for m in _SPACED.finditer(text):              # 2099 12 31, 31 12 2099
+        y, mo, d = ((m.group(1), m.group(2), m.group(3)) if m.group(1) else (m.group(6), m.group(5), m.group(4)))
+        if 2000 <= int(y) <= 2099 and 1 <= int(mo) <= 12 and 1 <= int(d) <= 31:
+            return True
+    for m in _COMPACT8.finditer(text):            # 20991231
+        if 1 <= int(m.group(2)) <= 12 and 1 <= int(m.group(3)) <= 31:
             return True
     for m in _DOTS.finditer(text):                # 12.31.  31.12.  érvényes nap/hónap
         a, b = int(m.group(1)), int(m.group(2))

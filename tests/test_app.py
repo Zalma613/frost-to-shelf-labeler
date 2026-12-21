@@ -511,6 +511,7 @@ def test_name_override_on_label_and_log(client):
     "12/31", "Lejár 15:00", "dec 31", "31 dec", "szept. 5", "5. szeptember", "January 5", "Mar 3", "márc. 3", "okt 12",
     "2099.01.01.", "2099-01-01 12:00", "12.31. 15:00", "31.12.2099", "31/12", "dec. 31.", "Szeptember 5", "május 1.",
     "15:00", "januári 5", "jan.",
+    "Lejár 2099 12 31", "2099 1 5", "31 12 2099", "Fogy 20991231", "20270105",
 ])
 def test_looks_like_date_positive(text, client):
     assert logic.looks_like_date(text)
@@ -522,6 +523,8 @@ def test_looks_like_date_positive(text, client):
     "Tálca 3", "Allergén: glutén", "#12", "40x20", "Fogyasztható / Consume by",
     "#3 Marhás wrap", "Marhás 2 db", "2 májas hurka", "Májas 3", "Decens 4", "1/2 adag", "3/4 tálca", "0/5 db",
     "Junior menü 2", "Augusztusi akció 3", "Ár: 1.5 kg",
+    "Tálca 2 3 4", "Pizza 32 cm", "Rendelés 12345678", "Rendelés 20125678", "Cikkszám 19991231", "1000 2 3",
+    "2099 13 01", "2099 12 32",
 ])
 def test_looks_like_date_negative(text, client):
     assert not logic.looks_like_date(text)
@@ -692,3 +695,15 @@ def test_thaw_defense_in_depth_blocks_date_in_stored_name(client):
     r = client.post("/api/thaw", json={"product_id": pid})
     assert r.status_code == 400 and "számolttól" in r.json()["detail"]
     assert client.get("/api/logs/today").json() == []
+
+
+@pytest.mark.parametrize("name", ["Lejár 2099 12 31", "Fogy 20991231"])
+def test_name_override_spaced_or_compact_date_rejected(client, name):
+    pid = _prod(client)
+    r = client.post("/api/thaw", json={"product_id": pid, "name_override": name})
+    assert r.status_code == 400 and "dátumot" in r.json()["detail"]
+
+
+def test_name_override_with_count_still_ok(client):
+    pid = _prod(client)
+    assert client.post("/api/thaw", json={"product_id": pid, "name_override": "Marhás wrap 2 db"}).status_code == 201
