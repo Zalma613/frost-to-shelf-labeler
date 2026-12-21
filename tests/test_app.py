@@ -189,6 +189,14 @@ def test_require_factory_expiry(client):
     assert client.post("/api/thaw", json={"product_id": pid}).status_code == 400
 
 
+def test_global_label_template(client):
+    client.put("/api/settings", json={"values": {"label_template": "#{kod}\n{nev}\n{fog}"}})
+    pid = client.get("/api/products").json()[0]["id"]
+    prev = client.post("/api/thaw/preview", json={"product_id": pid}).json()
+    assert len(prev["label_lines"]) == 3 and prev["label_lines"][1] == client.get("/api/products").json()[0]["name"]
+    client.put("/api/settings", json={"values": {"label_template": ""}})
+
+
 def test_settings_validation(client):
     r = client.put("/api/settings", json={"values": {"print_density": "9"}})
     assert r.status_code == 400

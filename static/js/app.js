@@ -586,9 +586,18 @@ function settingsFromForm() {
   }
   return out;
 }
-function drawSettingsPreview() {
-  renderLabel($("#sCanvas"), SAMPLE, { ...state.settings, ...settingsFromForm() });
+const SAMPLE_FIELDS = { kod: "4", nev: "Hotdog kifli", kategoria: "Kifli", fog: "2026.12.31. 15:00", kiolv: "2026.12.21. 15:00", kivet: "2026.12.21. 07:00", gyari: "2027.01.15.", db: "1" };
+function sampleLines(tpl) {
+  const t = (tpl || "").trim();
+  if (!t) return SAMPLE;
+  return t.replaceAll("|", "\n").replace(/\{(\w+)\}/g, (m, k) => SAMPLE_FIELDS[k] ?? m)
+    .split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 4);
 }
+function drawSettingsPreview() {
+  const v = settingsFromForm();
+  renderLabel($("#sCanvas"), sampleLines(v.label_template), { ...state.settings, ...v });
+}
+$("#tplReset").addEventListener("click", () => { $("#settingsForm").elements.label_template.value = ""; drawSettingsPreview(); });
 async function fillSettingsForm() {
   const f = $("#settingsForm"), s = state.settings;
   try {

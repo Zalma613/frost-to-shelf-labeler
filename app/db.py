@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS settings (
 DEFAULT_SETTINGS: dict[str, str] = {
     "seq_reset": "never",             # never | daily | monthly – mikor induljon újra 1-től a sorszám (termékenként)
     "time_rounding": "safe",          # safe | nearest | minute – időpontok kerekítése egész órára
+    "label_template": "",             # üres = alapsablon; a termék saját matricaszövege ezt felülírja
     "label_width_mm": "40",
     "label_height_mm": "20",
     "print_mode": "bluetooth",        # bluetooth | usb | ble_server | none

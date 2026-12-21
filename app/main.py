@@ -156,7 +156,7 @@ class SettingsIn(BaseModel):
 PUBLIC_SETTING_KEYS = {
     "label_width_mm", "label_height_mm", "print_mode", "serial_port", "ble_name", "print_density",
     "label_rotate_180", "label_pad_to_head", "allow_learning_without_pin",
-    "seq_reset", "time_rounding",
+    "seq_reset", "time_rounding", "label_template",
 }
 
 
@@ -251,7 +251,9 @@ def thaw_preview(data: PreviewIn):
     rec = {"thaw_code": code, "product_name": p["name"], "category": p["category"],
            "removed_at": removed.isoformat(), "thawed_at": thawed.isoformat(),
            "consume_until": consume.isoformat(), "quantity": 1}
-    return {**rec, "label_lines": logic.build_label_lines(rec, p.get("custom_label_text")), "product": p}
+    with get_conn() as conn:
+        tpl = p.get("custom_label_text") or get_settings(conn).get("label_template")
+    return {**rec, "label_lines": logic.build_label_lines(rec, tpl), "product": p}
 
 
 @app.post("/api/thaw", status_code=201)
@@ -279,7 +281,7 @@ def thaw(data: ThawIn):
                     pat = re.compile(r"#" + re.escape(data.preview_code) + r"(?!\d)")
                     lines = [pat.sub("#" + code, l) for l in lines]
             else:
-                lines = logic.build_label_lines(rec, p.get("custom_label_text"))
+                lines = logic.build_label_lines(rec, p.get("custom_label_text") or get_settings(conn).get("label_template"))
             cur = conn.execute(
                 "INSERT INTO thaw_logs(thaw_code, product_id, product_name_snapshot, category_snapshot, barcode,"
                 " template_name, factory_expiry, removed_at, thawed_at, consume_until, quantity, label_text)"
@@ -417,6 +419,8 @@ def write_settings(data: SettingsIn):
             if not ok:
                 raise HTTPException(400, f"Érvénytelen érték ({k}): {lo} és {hi} közötti szám kell.")
             vals[k] = str(int(float(vals[k])))
+    if len(vals.get("label_template", "")) > 300:
+        raise HTTPException(400, "A matricasablon legfeljebb 300 karakter lehet.")
     if "print_mode" in vals and vals["print_mode"] not in ("bluetooth", "usb", "ble_server", "none"):
         raise HTTPException(400, "Érvénytelen nyomtatási mód.")
     for k in ("label_rotate_180", "label_pad_to_head", "allow_learning_without_pin"):
