@@ -1,6 +1,7 @@
 """FastAPI alkalmazás: REST API + statikus frontend."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import re
 import sqlite3
@@ -15,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import db, documents, logic, netinfo, printer
+from . import a4, db, documents, logic, netinfo, printer, vision
 from .db import BASE_DIR, RESOURCE_DIR, DATA_DIR, get_conn, get_settings, init_db, row_to_log, row_to_product
 
 @asynccontextmanager
@@ -123,10 +124,12 @@ class ProductIn(BaseModel):
     custom_label_text: Optional[str] = Field(None, max_length=300)
     template_name: Optional[str] = None
     sort_order: int = 0
+    log_group: Optional[Literal["wrap", "kolbasz", "kifli"]] = None
+    log_prefix: Optional[str] = Field(None, max_length=10)
     seq_next: Optional[int] = Field(None, ge=1, le=999999)  # a termék következő sorszáma (csak ha módosították)
     seq_next_expected: Optional[int] = Field(None, ge=1, le=999999)  # amit a szerkesztő megnyitáskor látott
 
-    @field_validator("barcode", "custom_label_text", "template_name", mode="before")
+    @field_validator("barcode", "custom_label_text", "template_name", "log_group", "log_prefix", mode="before")
     @classmethod
     def _empty_to_none(cls, v):
         if isinstance(v, str):
@@ -136,7 +139,10 @@ class ProductIn(BaseModel):
     @field_validator("barcode")
     @classmethod
     def _clean_barcode(cls, v):
-        return logic.clean_barcode(v) or None if v else None
+        if not v:
+            return None
+        codes = [logic.clean_barcode(c) for c in logic.split_barcodes(v)]
+        return " ".join(c for c in codes if c) or None
 
     @field_validator("template_name")
     @classmethod
@@ -217,9 +223,9 @@ class SettingsIn(BaseModel):
 
 
 PUBLIC_SETTING_KEYS = {
-    "label_width_mm", "label_height_mm", "print_mode", "a4_cols", "a4_rows", "serial_port", "ble_name", "print_density",
+    "label_width_mm", "label_height_mm", "print_mode", "a4_cols", "a4_rows", "a4_next", "serial_port", "ble_name", "print_density",
     "label_rotate_180", "label_pad_to_head", "allow_learning_without_pin",
-    "seq_reset", "time_rounding", "label_template", "label_watermark", "label_brand_mark", "ask_qty_on_scan",
+    "seq_reset", "time_rounding", "label_template", "ask_qty_on_scan",
 }
 
 
@@ -526,6 +532,22 @@ def logs_for_day(day: date) -> list[dict]:
     return [row_to_log(r) for r in rows]
 
 
+@app.get("/api/summary")
+def month_summary(month: str = Query(pattern=r"^\d{4}-\d{2}$")):
+    """Havi összesítő: kiolvasztások, matricák, selejt és lezárások, termékenként is."""
+    with get_conn() as conn:
+        rows = conn.execute("SELECT product_name_snapshot AS name, quantity, waste_qty, status FROM thaw_logs WHERE removed_at LIKE ?",
+                            (month + "-%",)).fetchall()
+    per: dict[str, dict] = {}
+    tot = {"events": 0, "labels": 0, "waste": 0, "used": 0, "discarded": 0, "open": 0}
+    for r in rows:
+        p = per.setdefault(r["name"], {"name": r["name"], "events": 0, "labels": 0, "waste": 0})
+        p["events"] += 1; p["labels"] += r["quantity"] or 0; p["waste"] += r["waste_qty"] or 0
+        tot["events"] += 1; tot["labels"] += r["quantity"] or 0; tot["waste"] += r["waste_qty"] or 0
+        tot[r["status"] if r["status"] in ("used", "discarded") else "open"] += 1
+    return {"month": month, **tot, "products": sorted(per.values(), key=lambda x: -x["events"])}
+
+
 # ---------------------------------------------------------------------------
 # Dokumentumok
 # ---------------------------------------------------------------------------
@@ -574,6 +596,20 @@ def download_document(name: str):
     if not path.exists():
         raise HTTPException(404, "Nincs ilyen fájl.")
     return FileResponse(path, filename=name)
+
+
+class WasteIn(BaseModel):
+    waste_qty: Optional[int] = Field(None, ge=0, le=999)
+
+
+@app.post("/api/logs/{log_id}/waste")
+def set_waste(log_id: int, data: WasteIn):
+    """Selejt darabszám utólagos rögzítése (a papír napló „selejt db” oszlopához)."""
+    with get_conn() as conn:
+        if not conn.execute("SELECT 1 FROM thaw_logs WHERE id = ?", (log_id,)).fetchone():
+            raise HTTPException(404, "Nincs ilyen bejegyzés.")
+        conn.execute("UPDATE thaw_logs SET waste_qty = ? WHERE id = ?", (data.waste_qty, log_id))
+        return row_to_log(conn.execute("SELECT * FROM thaw_logs WHERE id = ?", (log_id,)).fetchone())
 
 
 @app.post("/api/documents/rebuild", dependencies=[Depends(require_admin)])
@@ -658,7 +694,7 @@ def write_settings(data: SettingsIn, request: Request, x_admin_pin: Optional[str
         raise HTTPException(400, "A matricasablon legfeljebb 300 karakter lehet.")
     if "print_mode" in vals and vals["print_mode"] not in ("bluetooth", "usb", "ble_server", "a4", "none"):
         raise HTTPException(400, "Érvénytelen nyomtatási mód.")
-    for k in ("label_rotate_180", "label_pad_to_head", "allow_learning_without_pin", "label_watermark", "label_brand_mark", "ask_qty_on_scan"):
+    for k in ("label_rotate_180", "label_pad_to_head", "allow_learning_without_pin", "ask_qty_on_scan"):
         if k in vals and vals[k] not in ("0", "1"):
             raise HTTPException(400, f"Érvénytelen érték: {k}.")
     with get_conn() as conn:
@@ -705,6 +741,60 @@ async def print_image(data: PrintImageIn):
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(503, f"Nyomtatási hiba: {exc}")
     return {"ok": True}
+
+
+class ScanIn(BaseModel):
+    image: str
+    mode: Literal["code", "expiry"] = "code"
+    fast: bool = False                      # gyors kérés: kevesebb változatot próbál (sűrű, kis képek)
+
+
+@app.post("/api/scan")
+async def scan_image(data: ScanIn):
+    """A telefon képkockát küld, a vonalkódot / lejáratot a szerver olvassa ki (zxing-cpp, RapidOCR)."""
+    if len(data.image) > 6 * 1024 * 1024:
+        raise HTTPException(400, "Túl nagy kép.")
+    try:
+        img = printer.decode_data_url(data.image)
+        img.load()
+    except Exception:  # noqa: BLE001
+        raise HTTPException(400, "A kép nem olvasható.")
+    try:
+        if data.mode == "code":
+            t0 = time.perf_counter()
+            codes = await asyncio.to_thread(vision.read_codes, img, 3.0, data.fast)
+            return {"codes": codes, "code": codes[0] if codes else None, "ms": round((time.perf_counter() - t0) * 1000)}
+        r = await asyncio.to_thread(vision.read_expiry, img)
+        return {"date": r["date"], "text": r["text"]}
+    except vision.VisionUnavailable as exc:
+        raise HTTPException(503, f"A szerveroldali olvasó nem érhető el: {exc}")
+
+
+@app.post("/api/print-a4")
+async def print_a4(data: PrintImageIn):
+    """A4 matricalap: a szerver rakja össze és küldi a gép alapértelmezett nyomtatójára (nem a telefon nyomtat)."""
+    if len(data.image) > MAX_IMAGE_CHARS:
+        raise HTTPException(400, "Túl nagy kép (legfeljebb 2 MB).")
+    with get_conn() as conn:
+        s = get_settings(conn)
+    cols = min(8, max(1, int(s.get("a4_cols") or 3))); rows = min(20, max(1, int(s.get("a4_rows") or 8)))
+    start = int(s.get("a4_next") or 0) % (cols * rows)
+    try:
+        nxt = await asyncio.to_thread(a4.print_sheet, data.image, data.quantity, cols, rows, start, db.DATA_DIR / "print")
+    except printer.PrinterError as exc:
+        raise HTTPException(503, str(exc))
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(503, f"Nyomtatási hiba: {exc}")
+    with get_conn() as conn:
+        conn.execute("INSERT INTO settings(key, value) VALUES ('a4_next', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (str(nxt),))
+    return {"ok": True, "a4_next": nxt}
+
+
+@app.post("/api/print-a4/reset")
+def print_a4_reset():
+    with get_conn() as conn:
+        conn.execute("INSERT INTO settings(key, value) VALUES ('a4_next', '0') ON CONFLICT(key) DO UPDATE SET value = '0'")
+    return {"ok": True, "a4_next": 0}
 
 
 @app.exception_handler(ValueError)

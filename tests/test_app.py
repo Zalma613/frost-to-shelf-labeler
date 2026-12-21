@@ -325,11 +325,10 @@ def test_default_template_has_product_name():
     assert logic.build_label_lines(rec, None)[0] == "#4 Virsli / Hotdog"
 
 
-def test_label_toggles_settings(client):
+def test_label_logo_settings_removed(client):
     s = client.get("/api/settings").json()
-    assert s["label_watermark"] == "0" and s["label_brand_mark"] == "1"
-    assert client.put("/api/settings", json={"values": {"label_watermark": "2"}}).status_code == 400
-    assert client.put("/api/settings", json={"values": {"label_watermark": "1"}}).json()["label_watermark"] == "1"
+    assert "label_watermark" not in s and "label_brand_mark" not in s
+
 
 
 def test_active_list_and_close(client):
@@ -750,3 +749,151 @@ def test_cert_download_serves_only_public_cert(client, tmp_path, monkeypatch):
     certs.make_cert(["localhost"])
     r = client.get("/api/cert")
     assert r.status_code == 200 and b"BEGIN CERTIFICATE" in r.content and b"PRIVATE" not in r.content
+
+
+def test_real_barcodes_from_photos():
+    gs1 = logic.analyze_barcode("01059980031671321727111610263202001")          # Pick XXL cheddar kolbász, GS1-128
+    assert gs1["gtin"] == "05998003167132" and gs1["factory_expiry"] == date(2027, 11, 16) and not gs1["expiry_uncertain"]
+    assert logic.analyze_barcode("8594010436895")["factory_expiry"] is None      # wrap karton, EAN-13
+    assert logic.analyze_barcode("5995197000436")["gtin"] is None               # egyedi wrap, a lejárat nincs a kódban
+
+
+def test_product_with_several_barcodes(client):
+    r = client.post("/api/products", json={"name": "Mozzarellás wrap", "barcode": " 5995197000436, 8594010436895 "})
+    assert r.status_code == 201 and r.json()["barcode"] == "5995197000436 8594010436895"
+    for code in ("5995197000436", "8594010436895"):
+        assert client.post("/api/parse-barcode", json={"code": code}).json()["product"]["name"] == "Mozzarellás wrap"
+
+
+def test_seed_real_products_is_idempotent(client, monkeypatch, tmp_path):
+    import seed_real_products as srp
+    srp.main(); srp.main()
+    prods = {p["name"]: p for p in client.get("/api/products").json()}
+    assert len([n for n in prods if n in {x[0] for x in srp.PRODUCTS}]) == 11
+    k = prods["XXL cheddaros grillkolbász"]
+    assert (k["thaw_hours"], k["shelf_life_days"], k["require_factory_expiry"]) == (12, 4, 1)
+    assert prods["Hot dog kifli sima"]["shelf_life_hours"] == 48
+    assert client.post("/api/parse-barcode", json={"code": "01059980031671321727111610263202001"}).json()["product"]["name"] == k["name"]
+
+
+def test_log_group_prefix_and_waste(client):
+    pid = client.post("/api/products", json={"name": "Klasszikus teszt", "log_group": "kolbasz", "log_prefix": "K"}).json()["id"]
+    p = [x for x in client.get("/api/products").json() if x["id"] == pid][0]
+    assert p["log_group"] == "kolbasz" and p["log_prefix"] == "K"
+    assert client.post("/api/products", json={"name": "Rossz", "log_group": "x"}).status_code == 422
+    lid = client.post("/api/thaw", json={"product_id": pid}).json()["log"]["id"]
+    assert client.post(f"/api/logs/{lid}/waste", json={"waste_qty": 2}).json()["waste_qty"] == 2
+    assert client.post("/api/logs/99999/waste", json={"waste_qty": 1}).status_code == 404
+    assert client.post(f"/api/logs/{lid}/waste", json={"waste_qty": -1}).status_code == 422
+
+
+def test_expiry_date_parser_js():
+    import shutil, subprocess, pathlib
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("nincs node")
+    r = subprocess.run([node, str(pathlib.Path(__file__).parent / "dateparse_check.mjs")], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_scanner_reads_real_gs1_photo():
+    """A kamerás olvasó a valódi, nagy GS1-128 fotót is megfejti (korábban a finomító mellé fogott)."""
+    import shutil, subprocess, pathlib, socket, sys, time
+    node = shutil.which("node")
+    npm = shutil.which("npm")
+    if not node or not npm:
+        pytest.skip("nincs node")
+    root = subprocess.run([npm, "root", "-g"], capture_output=True, text=True).stdout.strip()
+    if not (pathlib.Path(root) / "playwright").exists():
+        pytest.skip("nincs playwright")
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
+    repo = pathlib.Path(__file__).parent.parent
+    srv = subprocess.Popen([sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1"], cwd=repo,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        time.sleep(1)
+        r = subprocess.run([node, str(pathlib.Path(__file__).parent / "scan_check.js"), str(port)], capture_output=True,
+                           text=True, env={**__import__("os").environ, "NODE_PATH": root}, timeout=60)
+        assert r.returncode == 0, r.stdout + r.stderr
+    finally:
+        srv.terminate()
+
+
+def test_print_a4_is_done_by_server(client, monkeypatch, tmp_path):
+    import base64, io
+    from PIL import Image
+    from app import a4, db
+    sent = []
+    monkeypatch.setattr(a4, "send_to_os", lambda p: sent.append(p))
+    monkeypatch.setattr(db, "DATA_DIR", tmp_path)
+    buf = io.BytesIO(); Image.new("1", (320, 160), 0).save(buf, "PNG")
+    img = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+    client.put("/api/settings", json={"values": {"print_mode": "a4", "a4_cols": "3", "a4_rows": "8"}})
+    r = client.post("/api/print-a4", json={"image": img, "quantity": 5})
+    assert r.status_code == 200 and r.json()["a4_next"] == 5
+    assert len(sent) == 1 and sent[0].suffix == ".pdf" and sent[0].exists()
+    assert client.get("/api/settings").json()["a4_next"] == "5"
+    r = client.post("/api/print-a4", json={"image": img, "quantity": 20})      # átfordul a következő lapra
+    assert r.json()["a4_next"] == (5 + 20) % 24
+    assert client.post("/api/print-a4/reset").json()["a4_next"] == 0
+
+
+def test_print_a4_without_printer_reports_error(client, monkeypatch, tmp_path):
+    import base64, io, shutil
+    from PIL import Image
+    from app import db
+    monkeypatch.setattr(db, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(shutil, "which", lambda *_: None)
+    buf = io.BytesIO(); Image.new("1", (320, 160), 0).save(buf, "PNG")
+    r = client.post("/api/print-a4", json={"image": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode(), "quantity": 1})
+    assert r.status_code == 503
+
+
+def test_server_expiry_parser():
+    from datetime import date
+    from app import vision
+    t = date(2026, 12, 21)
+    for text, want in [("EXP 08.11.2027", "2027-11-08"), ("08112027", "2027-11-08"), ("2027.11.08.", "2027-11-08"),
+                       ("Gyártva 01.06.2026 Lejár 01.12.2027", "2027-12-01"), ("O8.11.2027", "2027-11-08"),
+                       ("30.02.2027", None), ("08.11.1999", None), ("5995197000436", None)]:
+        assert vision.parse_expiry(text, t) == want, text
+
+
+def test_scan_endpoint_reads_real_photo(client):
+    pytest.importorskip("zxingcpp")
+    import base64, pathlib
+    raw = (pathlib.Path(__file__).parent / "scan" / "gs1_screen_photo.jpg").read_bytes()
+    img = "data:image/jpeg;base64," + base64.b64encode(raw).decode()
+    r = client.post("/api/scan", json={"image": img, "mode": "code"})
+    assert r.status_code == 200 and r.json()["code"] == "(01)05998003167132(17)271116(10)26320(20)01"
+    parsed = client.post("/api/parse-barcode", json={"code": r.json()["code"]}).json()
+    assert parsed["factory_expiry"] == "2027-11-16" and parsed["code"] == "05998003167132"
+
+
+def test_scan_endpoint_falls_back_when_unavailable(client, monkeypatch):
+    import base64, io
+    from PIL import Image
+    from app import vision
+    def boom(*_a, **_k):
+        raise vision.VisionUnavailable("teszt")
+    monkeypatch.setattr(vision, "read_codes", boom)
+    buf = io.BytesIO(); Image.new("RGB", (50, 50), "white").save(buf, "PNG")
+    r = client.post("/api/scan", json={"image": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()})
+    assert r.status_code == 503
+
+
+def test_month_summary(client):
+    from datetime import datetime
+    a = client.post("/api/products", json={"name": "Összesítő A"}).json()["id"]
+    b = client.post("/api/products", json={"name": "Összesítő B"}).json()["id"]
+    l1 = client.post("/api/thaw", json={"product_id": a, "quantity": 2}).json()["log"]
+    client.post("/api/thaw", json={"product_id": a}).json()
+    l3 = client.post("/api/thaw", json={"product_id": b}).json()["log"]
+    client.post(f"/api/logs/{l1['id']}/waste", json={"waste_qty": 3})
+    client.post(f"/api/logs/{l3['id']}/close", json={"status": "discarded"})
+    m = datetime.now().strftime("%Y-%m")
+    r = client.get("/api/summary", params={"month": m}).json()
+    assert r["events"] == 3 and r["labels"] == 4 and r["waste"] == 3 and r["discarded"] == 1 and r["open"] == 2
+    assert r["products"][0]["name"] == "Összesítő A" and r["products"][0]["events"] == 2
+    assert client.get("/api/summary", params={"month": "2020-01"}).json()["events"] == 0
+    assert client.get("/api/summary", params={"month": "x"}).status_code == 422

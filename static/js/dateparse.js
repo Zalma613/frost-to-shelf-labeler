@@ -1,0 +1,41 @@
+// Gyári lejárat kiolvasása OCR-szövegből. Tiszta függvények (nincs DOM), hogy külön tesztelhetők legyenek.
+const MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, maj: 5, jun: 6, jul: 7, aug: 8, sep: 9, szep: 9, oct: 10, okt: 10, nov: 11, dec: 12 };
+
+function valid(y, m, d) {
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+/** Az OCR gyakori tévesztéseit javítja a számok között (O→0, l/I→1), a többi szöveget békén hagyja. */
+function fixDigits(text) {
+  return text.replace(/(?<=\d[.\-/\s,]?)[Oo](?=[\d.\-/\s,])|(?<=[.\-/,]|^|\s)[Oo](?=\d)/g, "0")
+    .replace(/(?<=\d)[lI](?=\d)|(?<=[.\-/])[lI](?=\d)/g, "1");
+}
+
+/** Visszaadja az összes elfogadható dátumot ("YYYY-MM-DD"). `today`: Date; az érvényes év: tavaly … +15 év. */
+export function findDates(text, today = new Date()) {
+  const t = fixDigits(String(text || "")).replace(/[|]/g, "1");
+  const y0 = today.getFullYear() - 1, y1 = today.getFullYear() + 15;
+  const out = new Set();
+  const add = (y, m, d) => {
+    if (y < 100) y += 2000;
+    if (y >= y0 && y <= y1 && valid(y, m, d)) out.add(`${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`);
+  };
+  const SEP = "[.\\-/,]\\s?|\\s";
+  let m;
+  const ymd = new RegExp(`(?<!\\d)(20\\d\\d)(?:${SEP})(\\d{1,2})(?:${SEP})(\\d{1,2})(?!\\d)`, "g");
+  while ((m = ymd.exec(t))) add(+m[1], +m[2], +m[3]);
+  const dmy = new RegExp(`(?<!\\d)(\\d{1,2})(?:${SEP})(\\d{1,2})(?:${SEP})(20\\d\\d|\\d\\d)(?!\\d)`, "g");
+  while ((m = dmy.exec(t))) add(+m[3], +m[2], +m[1]);
+  const compact = /(?<!\d)(\d{2})(\d{2})(20\d\d)(?!\d)/g;
+  while ((m = compact.exec(t))) add(+m[3], +m[2], +m[1]);
+  const named = /(?<!\d)(\d{1,2})\s?[.\-/]?\s?([A-Za-z]{3,4})\.?\s?[.\-/]?\s?(20\d\d|\d\d)(?!\d)/g;
+  while ((m = named.exec(t))) { const mo = MONTHS[m[2].toLowerCase()]; if (mo) add(+m[3], mo, +m[1]); }
+  return [...out].sort();
+}
+
+/** A legvalószínűbb gyári lejárat: a legkésőbbi dátum (a gyártás/csomagolás dátuma korábbi). */
+export function parseExpiry(text, today = new Date()) {
+  const ds = findDates(text, today);
+  return ds.length ? ds[ds.length - 1] : null;
+}
