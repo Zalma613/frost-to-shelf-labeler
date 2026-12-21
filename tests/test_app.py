@@ -483,3 +483,61 @@ def test_created_at_is_local_time(client):
     pid = _prod(client)
     log = client.post("/api/thaw", json={"product_id": pid}).json()["log"]
     assert "+0" in log["created_at"] or "+1" in log["created_at"] or "+02" in log["created_at"]
+
+
+def test_name_override_on_label_and_log(client):
+    pid = _prod(client)
+    res = client.post("/api/thaw", json={"product_id": pid, "name_override": "Teszt kifli"}).json()
+    assert res["log"]["product_name"] == "Teszt kifli"
+    assert "Teszt kifli" in res["label_lines"][0]
+
+
+@pytest.mark.parametrize("text", [
+    "Fogy 2099-01-01 12:00", "Fogy 12.31. 15:00", "2026.12.31.", "2026. 12. 31", "2026/12/31", "31.12.2026",
+    "12/31", "Lejár 15:00", "dec 31", "31 dec", "szept. 5", "5. szeptember", "January 5", "Mar 3", "márc. 3", "okt 12",
+])
+def test_looks_like_date_positive(text, client):
+    assert logic.looks_like_date(text)
+    r = client.post("/api/custom-print", json={"lines": [text]})
+    assert r.status_code == 400 and "Határidős" in r.json()["detail"]
+
+
+@pytest.mark.parametrize("text", ["Tálca 3", "Allergén: glutén", "#12", "40x20", "Fogyasztható / Consume by"])
+def test_looks_like_date_negative(text, client):
+    assert not logic.looks_like_date(text)
+    assert client.post("/api/custom-print", json={"lines": [text]}).status_code == 200
+
+
+def _edit(client, pid, lines, prev, **extra):
+    return client.post("/api/thaw", json={"product_id": pid, "preview_code": prev["thaw_code"], "preview_fog": prev["fog"],
+                                          "label_lines": lines, **extra})
+
+
+def test_deadline_protection_cannot_be_bypassed(client):
+    pid = _prod(client)
+    prev = client.post("/api/thaw/preview", json={"product_id": pid}).json()
+    name_line, caption, fog = prev["label_lines"]
+    assert _edit(client, pid, [name_line, caption, fog + " 2099.01.01."], prev).status_code == 400   # hozzáfűzött dátum
+    assert _edit(client, pid, [name_line, caption, fog, "Fogy: 2099.01.01. 00:00"], prev).status_code == 400  # plusz sor
+    assert _edit(client, pid, [name_line, "Lejár: 2099.01.01.", fog], prev).status_code == 400           # új dátum másik sorban
+    ok = _edit(client, pid, [name_line + " (fél adag)", caption, fog], prev)
+    assert ok.status_code == 201 and ok.json()["log"]["label_edited"] == 1
+
+
+def test_date_in_template_without_fog_placeholder(client):
+    pid = _prod(client)
+    client.put("/api/settings", json={"values": {"label_template": "#{kod} {nev}|Lejár: {kiolv}"}})
+    prev = client.post("/api/thaw/preview", json={"product_id": pid}).json()
+    assert _edit(client, pid, [prev["label_lines"][0], "Lejár: 2099.01.01."], prev).status_code == 400
+
+
+def test_edited_label_requires_preview_ids(client):
+    pid = _prod(client)
+    client.put("/api/settings", json={"values": {"label_template": "Kód {kod}|{fog}"}})
+    prev = client.post("/api/thaw/preview", json={"product_id": pid}).json()
+    client.post("/api/thaw", json={"product_id": pid})
+    client.post("/api/thaw", json={"product_id": pid})
+    r = client.post("/api/thaw", json={"product_id": pid, "label_lines": ["Kód 1 x", prev["fog"]]})   # azonosító nélkül
+    assert r.status_code == 400 and "előnézet" in r.json()["detail"]
+    r = _edit(client, pid, ["Kód 1 x", prev["fog"]], prev)                                            # elavult azonosítóval
+    assert r.status_code == 409

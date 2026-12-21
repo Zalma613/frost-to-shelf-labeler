@@ -249,6 +249,29 @@ def find_product(products: list[dict], lookup_codes: list[str]) -> dict | None:
 
 
 # ---------------------------------------------------------------------------
+# Dátumszerű szöveg felismerése (egyedi és szerkesztett matricákon tiltott)
+# ---------------------------------------------------------------------------
+
+_MONTHS = (r"jan(?:uár|uary)?|feb(?:r(?:uár|uary)?)?|már(?:c(?:ius)?)?|mar(?:ch)?|ápr(?:ilis)?|apr(?:il)?|máj(?:us)?|may|"
+           r"jún(?:ius)?|jun(?:e)?|júl(?:ius)?|jul(?:y)?|aug(?:usztus|ust)?|szep(?:t(?:ember)?)?|sep(?:t(?:ember)?)?|"
+           r"okt(?:óber)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?")
+DATE_ANY = re.compile(
+    r"\d{4}\s*[./-]\s*\d{1,2}\s*[./-]\s*\d{1,2}"          # ÉÉÉÉ.HH.NN  ÉÉÉÉ-HH-NN  ÉÉÉÉ/HH/NN
+    r"|\b\d{1,2}\s*[./-]\s*\d{1,2}\s*[./-]\s*\d{4}\b"      # NN.HH.ÉÉÉÉ
+    r"|\b\d{1,2}\.\s?\d{1,2}\."                           # HH.NN.
+    r"|\b\d{1,2}\s*/\s*\d{1,2}\b"                          # NN/HH
+    r"|\b\d{1,2}:\d{2}\b"                                 # időpont
+    rf"|\b(?:{_MONTHS})[a-záéíóöőúüű]*\.?\s*\d"             # hónapnév + szám (dec 31, szept. 5)
+    rf"|\d\.?\s*(?:{_MONTHS})[a-záéíóöőúüű]*\b",            # szám + hónapnév (31 dec, 5. szept)
+    re.IGNORECASE)
+
+
+def looks_like_date(text: str) -> bool:
+    """Igaz, ha a szöveg dátumnak vagy időpontnak látszik (több formátumban, magyarul és angolul)."""
+    return bool(DATE_ANY.search(text or ""))
+
+
+# ---------------------------------------------------------------------------
 # Matrica szöveg
 # ---------------------------------------------------------------------------
 

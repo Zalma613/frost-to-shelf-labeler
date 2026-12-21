@@ -308,6 +308,22 @@ async function openConfirm(product, { barcode = null, factoryExpiry = null, unce
 function drawConfirm() { renderLabel($("#cCanvas"), state.confirm.labelLines, state.settings); }
 function resetSaveBtn() { const b = $("#cSave"); b.disabled = false; $("use", b).setAttribute("href", "#i-print"); setBtnProgress(b, 0, "Mentés és nyomtatás"); }
 
+$("#cRename").addEventListener("click", () => {
+  const i = $("#cNameInput"); i.classList.toggle("hidden");
+  if (!i.classList.contains("hidden")) { i.focus(); i.select(); }
+});
+$("#cNameInput").addEventListener("input", (e) => {
+  const c = state.confirm, name = e.target.value.trim();
+  c.nameOverride = name || null;
+  $("#cName").textContent = name || c.product.name;
+  // szerkesztetlen matricán az átírt név a matricára is rákerül (a szerver ugyanígy építi a sorokat)
+  if (!c.edited) {
+    const prev = c.curName || c.product.name, next = name || c.product.name;
+    c.labelLines = c.labelLines.map((l, i) => (i === 0 ? l.replace(prev, next) : l));
+    c.curName = next;
+    drawConfirm();
+  }
+});
 /** A határidőt (és gyári lejáratot) tartalmazó sor nem írható át a matricán. */
 function lockDateLines() {
   const c = state.confirm, fog = c.preview.fog, gy = $("#cExpiry").value ? $("#cExpiry").value.replaceAll("-", ".") + "." : "";
@@ -316,6 +332,9 @@ function lockDateLines() {
     const ro = !!inp.value && ((fog && inp.value.includes(fog)) || (gy && inp.value.includes(gy)));
     inp.readOnly = ro; locked ||= ro;
   });
+  // a szerver által épített sorokon túli mezők le vannak tiltva (új sor nem adható a matricához)
+  const n = Math.max(1, c.preview.label_lines.length);
+  $$("#cLinesEdit input").forEach((inp, i) => { inp.disabled = i >= n; });
   $("#cLinesNote").classList.toggle("hidden", !locked);
 }
 $("#cCanvas").addEventListener("click", () => {

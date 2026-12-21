@@ -342,15 +342,23 @@ def thaw(data: ThawIn):
                 lines = [l.strip() for l in data.label_lines if l.strip()][:4]
                 if lines != built:
                     fields = logic.label_fields(rec)
-                    # a szerkesztett sorok egy elavult előnézetből jöttek: a sorszám vagy a határidő közben változott
-                    if (data.preview_code and data.preview_code != code) or \
-                            (data.preview_fog and data.preview_fog != fields["fog"]):
+                    # szerkesztett sorhoz kötelező az előnézet azonosítója (különben az elavultság nem ellenőrizhető)
+                    if not data.preview_code or not data.preview_fog:
+                        raise HTTPException(400, "Szerkesztett matricához hiányzik az előnézet azonosítója. Frissítsd az oldalt.")
+                    # az előnézet óta változott a sorszám vagy a határidő
+                    if data.preview_code != code or data.preview_fog != fields["fog"]:
                         raise _Stale()
-                    joined = "\n".join(lines)
-                    if "{fog}" in tpl and fields["fog"] not in joined:
-                        raise HTTPException(400, "A fogyaszthatósági idő nem módosítható a matricán.")
-                    if "{gyari}" in tpl and fields["gyari"] and fields["gyari"] not in joined:
-                        raise HTTPException(400, "A gyári lejárat nem módosítható a matricán.")
+                    # a határidőt/gyári lejáratot tartalmazó sorok szóról szóra változatlanok maradnak
+                    for b in built:
+                        if fields["fog"] and fields["fog"] in b and b not in lines:
+                            raise HTTPException(400, "A fogyaszthatósági idő nem módosítható a matricán.")
+                        if fields["gyari"] and fields["gyari"] in b and b not in lines:
+                            raise HTTPException(400, "A gyári lejárat nem módosítható a matricán.")
+                    # új dátum sehol sem írható be (csak ami az eredetiben is szó szerint szerepelt)
+                    if any(logic.looks_like_date(l) and l not in built for l in lines):
+                        raise HTTPException(400, "A matricára nem írható be új dátum.")
+                    if len(lines) > max(len(built), 1):
+                        raise HTTPException(400, "Új sor nem adható a matricához.")
                     edited = 1
             cur = conn.execute(
                 "INSERT INTO thaw_logs(thaw_code, product_id, product_name_snapshot, category_snapshot, barcode,"
@@ -429,9 +437,6 @@ def close_log(log_id: int, data: CloseIn):
         return row_to_log(conn.execute("SELECT * FROM thaw_logs WHERE id = ?", (log_id,)).fetchone())
 
 
-DATE_LIKE = re.compile(r"\d{4}\.\s?\d{2}\.\s?\d{2}")
-
-
 class CustomPrintIn(BaseModel):
     lines: list[str] = Field(min_length=1, max_length=4)
     quantity: int = Field(1, ge=1, le=99)
@@ -450,7 +455,7 @@ class CustomPrintIn(BaseModel):
 @app.post("/api/custom-print", dependencies=[Depends(require_admin)])
 def custom_print(data: CustomPrintIn):
     """Egyedi (szabad szöveges) matrica: naplózva, vezetői PIN-nel. Határidős matrica csak kiolvasztásból jöhet."""
-    if any(DATE_LIKE.search(l) for l in data.lines):
+    if any(logic.looks_like_date(l) for l in data.lines):
         raise HTTPException(400, "Határidős matricát csak kiolvasztásból lehet nyomtatni.")
     now = logic.now().isoformat()
     with get_conn() as conn:
