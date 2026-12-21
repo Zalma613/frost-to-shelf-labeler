@@ -84,7 +84,7 @@ const todayIso = () => { const o = bp(new Date()); return `${o.year}-${p2(o.mont
 // Navigáció
 // ---------------------------------------------------------------------------
 const TAB_OF = { confirm: "home", learn: "home", custom: "home", product: "admin" };
-const TAB_INDEX = { home: 0, log: 1, admin: 2 };
+const TAB_INDEX = { home: 0, log: 1, admin: 2, settings: 3 };
 
 function show(view) {
   state.view = view;
@@ -99,9 +99,11 @@ function show(view) {
   window.scrollTo({ top: 0, behavior: "instant" });
   if (view === "home") setTimeout(() => $("#manualCode").focus({ preventScroll: true }), 60);
   if (view === "log") loadLog();
-  if (view === "admin") openAdmin();
+  if (view === "admin") openGate("admin", () => renderProdList());
+  if (view === "settings") openGate("settings", fillSettingsForm);
 }
 $$(".tab").forEach((t) => t.addEventListener("click", () => show(t.dataset.tab)));
+$$(".js-home").forEach((b) => b.addEventListener("click", () => show("home")));
 $$(".js-back").forEach((b) => b.addEventListener("click", () => show("home")));
 $$(".js-back-admin").forEach((b) => b.addEventListener("click", () => show("admin")));
 
@@ -124,7 +126,7 @@ function updatePrinterBtn(just = false) {
 printer.addEventListener("change", () => updatePrinterBtn(printer.connected));
 
 $("#printerBtn").addEventListener("click", async () => {
-  if (state.settings.print_mode !== "bluetooth") { toast("A nyomtató csatlakozási módja a Termékek → Beállítások alatt változtatható.", "ok"); return; }
+  if (state.settings.print_mode !== "bluetooth") { toast("A nyomtatás módját a Beállítások fülön állíthatod.", "ok"); return; }
   if (printer.connected) { if (confirm("Leválasztod a nyomtatót?")) printer.disconnect(); return; }
   try { await printer.connect(); toast("Nyomtató csatlakoztatva"); }
   catch (e) { if (e.name !== "NotFoundError") toast(e.message, "err"); }
@@ -173,7 +175,7 @@ async function loadProducts() {
       <span class="tile-bar" aria-hidden="true"><span class="thaw" style="width:${p.thaw_hours ? thawPct : 0}%"></span><span class="shelf"></span></span>
       <span class="tile-meta"><span>${p.thaw_hours ? `${p.thaw_hours} ó kiolvad` : "azonnal kész"}</span><span>${esc(shelfText(p))}</span></span>
     </button>`;
-  }).join("") : `<div class="empty">Még nincs gyorsgomb. A Termékek fülön bármelyik terméknél bekapcsolható.</div>`;
+  }).join("") : `<div class="empty">Nincs gyorsgomb. A Termékek fülön kapcsolhatod be.</div>`;
 }
 $("#quickGrid").addEventListener("click", (e) => {
   const b = e.target.closest("[data-pid]");
@@ -255,12 +257,12 @@ $$("[data-qty]").forEach((b) => b.addEventListener("click", () => {
 $("#cSave").addEventListener("click", async () => {
   const c = state.confirm, btn = $("#cSave");
   if (c.product.require_factory_expiry && !$("#cExpiry").value) {
-    toast("Ennél a terméknél add meg a gyári lejáratot.", "err"); shake($("#cExpiry")); $("#cExpiry").focus(); return;
+    toast("Add meg a gyári lejáratot.", "err"); shake($("#cExpiry")); $("#cExpiry").focus(); return;
   }
   try { await ensurePrinterReady(); }
   catch (e) {
     if (e.name === "NotFoundError") return;
-    if (!confirm(`A nyomtató nem érhető el: ${e.message}\n\nMentsem nyomtatás nélkül? A matrica később a Napló fülön kinyomtatható.`)) return;
+    if (!confirm(`${e.message}\n\nMentsem nyomtatás nélkül? Később a Naplóból nyomtathatod.`)) return;
   }
 
   btn.disabled = true;
@@ -286,9 +288,9 @@ $("#cSave").addEventListener("click", async () => {
     printed = await printLines(res.label_lines, c.qty, (p) => setBtnProgress(btn, 0.15 + p * 0.85, `Nyomtatás… ${Math.round(p * 100)}%`));
   } catch (e) { printErr = e; }
 
-  const docErr = res.documents?.errors?.length ? ` A napló fájlba írása nem sikerült: ${res.documents.errors.join(" ")}` : "";
+  const docErr = res.documents?.errors?.length ? ` Napló: ${res.documents.errors.join(" ")}` : "";
   if (printErr) {
-    toast(`#${res.log.thaw_code} mentve, de a nyomtatás nem sikerült: ${printErr.message} A Napló fülön újranyomtathatod.${docErr}`, "err");
+    toast(`#${res.log.thaw_code} mentve, de nem nyomtatott: ${printErr.message}${docErr}`, "err");
   } else {
     setBtnProgress(btn, 1, printed ? "Kinyomtatva" : "Mentve");
     toast(`${res.log.product_name} #${res.log.thaw_code} ${printed ? "mentve és kinyomtatva" : "mentve"}.${docErr}`, docErr ? "err" : "ok");
@@ -318,19 +320,19 @@ function productFormHtml(p, { learn = false } = {}) {
       </div></div>
     <label class="field"><span>Kategória</span><input class="input" name="category" list="catList" value="${v("category", "Egyéb")}"></label>
     <label class="field"><span>Vonalkód</span>
-      <div class="row-wrap"><input class="input grow" name="barcode" value="${v("barcode")}" placeholder="Üresen hagyható">
+      <div class="row-wrap"><input class="input grow" name="barcode" value="${v("barcode")}" placeholder="Nem kötelező">
       ${learn ? "" : `<button type="button" class="icon-btn js-scan-field" aria-label="Vonalkód beolvasása"><svg class="ico"><use href="#i-scan"/></svg></button>`}</div></label>
     <label class="switch"><input type="checkbox" name="is_quick_button" ${chk("is_quick_button", learn)}><span class="track"></span>Gyorsgomb a kezdőképernyőn</label>
     <label class="switch"><input type="checkbox" name="require_factory_expiry" ${chk("require_factory_expiry")}><span class="track"></span>Gyári lejárat kötelező</label>
     ${learn ? "" : `
     <label class="field"><span>Következő sorszám</span><input class="input" name="seq_next" type="number" min="1" max="999999" value="${v("seq_next", 1)}"></label>
     <label class="field"><span>Sorrend a listában</span><input class="input" name="sort_order" type="number" value="${v("sort_order", 0)}"></label>
-    <label class="field full"><span>Saját matricaszöveg (nem kötelező)</span>
+    <label class="field full"><span>Saját matricaszöveg</span>
       <input class="input" name="custom_label_text" maxlength="300" value="${v("custom_label_text")}" placeholder="#{kod} | Fog: {fog}">
-      <small class="muted">Helyőrzők: {kod} {nev} {kategoria} {fog} {kiolv} {kivet} {gyari} {db}. Új sor: |</small></label>
-    <label class="field full"><span>Külön Word/Excel sablon (nem kötelező)</span><input class="input" name="template_name" value="${v("template_name")}" placeholder="pl. kifli → templates/kifli.xlsx"></label>`}
+      <small class="muted">Helyőrzők: {kod} {nev} {kategoria} {fog} {kiolv} {kivet} {gyari} {db} · új sor: |</small></label>
+    <label class="field full"><span>Külön napló-sablon</span><input class="input" name="template_name" value="${v("template_name")}" placeholder="pl. kifli"></label>`}
     <datalist id="catList">${[...new Set(state.products.map((x) => x.category))].map((c) => `<option value="${esc(c)}">`).join("")}</datalist>
-    <button type="submit" class="btn btn-go full">${learn ? "Mentés és tovább a kiolvasztáshoz" : "Mentés"}</button>
+    <button type="submit" class="btn btn-go full">${learn ? "Mentés és tovább" : "Mentés"}</button>
     ${!learn && p?.id ? `<button type="button" class="btn btn-danger full js-delete">Termék törlése</button>` : ""}`;
 }
 
@@ -389,7 +391,7 @@ $("#xPrint").addEventListener("click", async () => {
     const stage = $("#view-custom .printer-stage");
     stage.classList.remove("printing"); void stage.offsetWidth; stage.classList.add("printing");
     const ok = await printLines(customLines(), state.customQty, (p) => setBtnProgress(btn, p, `Nyomtatás… ${Math.round(p * 100)}%`));
-    toast(ok ? "Kinyomtatva" : "A nyomtatás ki van kapcsolva a beállításokban.", ok ? "ok" : "err");
+    toast(ok ? "Kinyomtatva" : "A nyomtatás ki van kapcsolva.", ok ? "ok" : "err");
   } catch (e) { if (e.name !== "NotFoundError") toast(e.message, "err"); }
   btn.disabled = false; setBtnProgress(btn, 0, "Nyomtatás");
 });
@@ -409,9 +411,9 @@ async function loadLog() {
         <span class="code">#${esc(l.thaw_code)}</span>
         <span class="grow"><b>${esc(l.product_name)}${l.quantity > 1 ? `<span class="badge">${l.quantity} db</span>` : ""}</b>
           <span class="meta">Kivéve ${fmtShort(l.removed_at)} · kiolvad ${fmtShort(l.thawed_at)}</span><br>
-          <span class="meta">Fogyasztható: <span class="due-txt">${fmtFull(l.consume_until)}</span>${l.factory_expiry ? ` · gyári lejárat ${esc(l.factory_expiry.replaceAll("-", "."))}.` : ""}</span></span>
+          <span class="meta">Fogy.: <span class="due-txt">${fmtFull(l.consume_until)}</span>${l.factory_expiry ? ` · gyári: ${esc(l.factory_expiry.replaceAll("-", "."))}.` : ""}</span></span>
         <button type="button" class="icon-btn" data-reprint="${l.id}" aria-label="Újranyomtatás: ${esc(l.product_name)} #${esc(l.thaw_code)}"><svg class="ico"><use href="#i-print"/></svg></button>
-      </div>`).join("") : `<div class="empty">Ezen a napon nem volt kiolvasztás.</div>`;
+      </div>`).join("") : `<div class="empty">Nincs kiolvasztás ezen a napon.</div>`;
     const docs = await api("/api/documents");
     $("#docFiles").innerHTML = docs.files.slice(0, 8).map((f) =>
       `<a class="row" href="/api/documents/file/${encodeURIComponent(f.name)}" download>
@@ -430,7 +432,7 @@ for (const id of ["#dlDocx", "#dlXlsx"]) {
   $(id).addEventListener("click", async (e) => {
     e.preventDefault();
     const res = await fetch($(id).href);
-    if (!res.ok) { toast((await res.json().catch(() => ({}))).detail || "Ehhez a hónaphoz még nincs napló.", "err"); return; }
+    if (!res.ok) { toast((await res.json().catch(() => ({}))).detail || "Ehhez a hónaphoz nincs napló.", "err"); return; }
     const blob = await res.blob();
     const name = (res.headers.get("content-disposition") || "").match(/filename="?([^";]+)"?/)?.[1] || "haccp";
     const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.click();
@@ -445,14 +447,14 @@ $("#logList").addEventListener("click", async (e) => {
     await ensurePrinterReady();
     b.disabled = true;
     if (await printLines(l.label_lines, l.quantity)) toast(`#${l.thaw_code} újranyomtatva`);
-    else toast("A nyomtatás ki van kapcsolva a beállításokban.", "err");
+    else toast("A nyomtatás ki van kapcsolva.", "err");
   } catch (err) { if (err.name !== "NotFoundError") toast(err.message, "err"); }
   b.disabled = false;
 });
 $("#rebuildBtn").addEventListener("click", async () => {
   const m = $("#exportMonth").value;
-  if (!confirm(`A(z) ${m} havi Word és Excel napló újra elkészül az adatbázisból, az előző változat a backup mappába kerül. Folytatod?`)) return;
-  if (!(await adminUnlocked())) { toast("Ehhez vezetői belépés kell.", "err"); show("admin"); return; }
+  if (!confirm(`A(z) ${m} havi napló újraépül az adatbázisból (az előző a backup mappába kerül). Folytatod?`)) return;
+  if (!(await adminUnlocked())) { toast("Vezetői belépés kell.", "err"); show("admin"); return; }
   try {
     const r = await api("/api/documents/rebuild", { method: "POST", body: { month: m } });
     toast(r.errors.length ? r.errors.join(" ") : `Újraépítve: ${r.written.join(", ") || "ebben a hónapban nincs adat"}`, r.errors.length ? "err" : "ok");
@@ -467,25 +469,24 @@ async function adminUnlocked() {
   if (state.settings.admin_pin_set !== "1") return true;
   try { await api("/api/admin/check", { method: "POST" }); return true; } catch { return false; }
 }
-async function openAdmin() {
+const gates = { admin: null, settings: null };
+async function openGate(name, onOpen) {
+  gates[name] = onOpen;
   const ok = await adminUnlocked();
-  $("#adminLock").classList.toggle("hidden", ok);
-  $("#adminBody").classList.toggle("hidden", !ok);
-  if (ok) { renderProdList(); fillSettingsForm(); } else setTimeout(() => $("#pinInput").focus(), 60);
+  $(`#${name}Lock`).classList.toggle("hidden", ok);
+  $(`#${name === "admin" ? "adminBody" : "settingsBody"}`).classList.toggle("hidden", !ok);
+  if (ok) onOpen(); else setTimeout(() => $(`#${name}Lock .js-pin`).focus(), 60);
 }
-$("#pinBtn").addEventListener("click", async () => {
-  sessionStorage.setItem("adminPin", $("#pinInput").value);
-  $("#pinInput").value = "";
-  if (await adminUnlocked()) openAdmin();
-  else { sessionStorage.removeItem("adminPin"); shake($("#pinInput")); toast("Hibás PIN-kód.", "err"); }
+$$(".lock").forEach((lock) => {
+  const name = lock.id.replace("Lock", ""), input = $(".js-pin", lock);
+  $(".js-pin-ok", lock).addEventListener("click", async () => {
+    sessionStorage.setItem("adminPin", input.value);
+    input.value = "";
+    if (await adminUnlocked()) openGate(name, gates[name]);
+    else { sessionStorage.removeItem("adminPin"); shake(input); toast("Hibás PIN-kód.", "err"); }
+  });
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") $(".js-pin-ok", lock).click(); });
 });
-$("#pinInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#pinBtn").click(); });
-
-$$(".subtab").forEach((t) => t.addEventListener("click", () => {
-  $$(".subtab").forEach((x) => x.classList.toggle("active", x === t));
-  $("#sub-products").classList.toggle("hidden", t.dataset.sub !== "products");
-  $("#sub-settings").classList.toggle("hidden", t.dataset.sub !== "settings");
-}));
 
 function renderProdList() {
   const q = $("#prodSearch").value.trim().toLowerCase();
@@ -496,7 +497,7 @@ function renderProdList() {
       <span class="grow"><b>${esc(p.name)}${p.is_quick_button ? '<span class="badge">gyorsgomb</span>' : ""}</b>
       <span class="meta">${esc(p.category)} · ${p.thaw_hours} ó kiolvad · ${esc(shelfText(p))} a ${p.shelf_life_base === "removed" ? "kivételtől" : "kiolvadástól"}${p.barcode ? ` · ${esc(p.barcode)}` : ""}</span></span>
       <svg class="ico"><use href="#i-pen"/></svg>
-    </button>`).join("") : `<div class="empty">Nincs ilyen termék. Az „Új termék” gombbal felveheted.</div>`;
+    </button>`).join("") : `<div class="empty">Nincs találat.</div>`;
 }
 $("#prodSearch").addEventListener("input", renderProdList);
 $("#prodList").addEventListener("click", (e) => {
@@ -511,7 +512,7 @@ function openProduct(p) {
   const form = $("#productForm");
   form.innerHTML = productFormHtml(p);
   $(".js-delete", form)?.addEventListener("click", async () => {
-    if (!confirm(`Törlöd ezt a terméket: ${p.name}? A korábbi naplóbejegyzések megmaradnak.`)) return;
+    if (!confirm(`Törlöd: ${p.name}? A napló megmarad.`)) return;
     try { await api(`/api/products/${p.id}`, { method: "DELETE" }); await loadProducts(); toast(`${p.name} törölve`); show("admin"); }
     catch (e) { toast(e.message, "err"); }
   });
@@ -561,7 +562,7 @@ async function fillSettingsForm() {
   const size = `${s.label_width_mm}x${s.label_height_mm}`;
   f.elements.label_size.value = [...f.elements.label_size.options].some((o) => o.value === size) ? size : "custom";
   const docs = await api("/api/documents").catch(() => ({ templates: [] }));
-  $("#tplList").textContent = docs.templates.length ? `Feltöltve: ${docs.templates.join(", ")}` : "Még nincs saját sablon, addig az egyszerű alapsablon készül.";
+  $("#tplList").textContent = docs.templates.length ? `Feltöltve: ${docs.templates.join(", ")}` : "Nincs saját sablon, az alapsablon készül.";
   drawSettingsPreview();
 }
 $("#settingsForm").addEventListener("input", (e) => {
@@ -588,7 +589,7 @@ $("#tplFile").addEventListener("change", async (e) => {
   const fd = new FormData(); fd.append("file", file);
   try {
     await api("/api/templates", { method: "POST", body: fd });
-    toast(`${file.name} feltöltve. A következő hónaptól, vagy „Napló újraépítése” után ezt használja.`); fillSettingsForm();
+    toast(`${file.name} feltöltve.`); fillSettingsForm();
   } catch (err) { toast(err.message, "err"); }
   e.target.value = "";
 });
@@ -601,7 +602,7 @@ $("#tplFile").addEventListener("change", async (e) => {
     state.settings = await api("/api/settings");
     await loadLogo();
     await loadProducts();
-  } catch (e) { toast(`A szerver nem érhető el: ${e.message}`, "err"); }
+  } catch (e) { toast(`Nincs kapcsolat a szerverrel: ${e.message}`, "err"); }
   updatePrinterBtn();
   if (state.settings.print_mode === "bluetooth") printer.reconnect().catch(() => {});
   show("home");

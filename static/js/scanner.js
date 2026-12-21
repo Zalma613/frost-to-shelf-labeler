@@ -13,7 +13,7 @@ function ensureOverlay() {
   overlay.innerHTML = `
     <div class="scan-box">
       <div class="scan-view"><video playsinline muted></video><div id="h5reader"></div><div class="scan-line"></div></div>
-      <p class="scan-hint">Tartsd a vonalkódot a keretbe</p>
+      <p class="scan-hint">Vonalkód a keretbe</p>
       <button type="button" class="btn btn-ghost scan-cancel">Mégse</button>
     </div>`;
   document.body.appendChild(overlay);
@@ -84,7 +84,7 @@ async function useHtml5() {
 export async function scanBarcode() {
   ensureOverlay();
   if (!window.isSecureContext) {
-    throw new Error("A kamerához HTTPS vagy localhost cím kell. Lásd README → HTTPS.");
+    throw new Error("A kamerához HTTPS vagy localhost kell (lásd README).");
   }
   overlay.classList.remove("hidden");
   const p = new Promise((res) => { resolveFn = res; });
