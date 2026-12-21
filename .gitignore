@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+data/
+output/
+certs/
+# Saját (hivatalos) sablonok – ha mégis verziózni akarod őket, töröld ezt a sort:
+templates/*.docx
+templates/*.xlsx
+
+.claude/

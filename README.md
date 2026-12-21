@@ -1,0 +1,91 @@
+# Frost-to-Shelf Labeler – Fresh Corner kiolvasztás- és HACCP-napló
+
+Böngészőből használható alkalmazás a kiolvasztások rögzítésére: vonalkód vagy gyorsgomb → kiszámolt kiolvadási és fogyaszthatósági idő → bejegyzés a havi Word/Excel HACCP-naplóba → hőmatrica a **Niimbot B1** nyomtatón.
+
+## Funkciók
+
+- **Gyors kiolvasztás:** egy beolvasás vagy gyorsgomb, utána egy koppintás a **MENTÉS ÉS NYOMTATÁS** gombra.
+- **Vonalkódok:** EAN-8/13, UPC, ITF, Code 128 és GS1-128. GS1 kódból a gyári lejárat automatikusan kiolvasható (AI 17/15). Kamerával vagy USB/Bluetooth vonalkód-olvasóval is működik.
+- **Ismeretlen vonalkód:** azonnal megjelenik az „Új vonalkód!” űrlap. Mentés után a kiolvasztás folytatódik.
+- **Termékenként saját szabály:** kiolvadási óra, fogyaszthatóság napban és/vagy órában, számítási alap (kiolvadástól vagy kivételtől), gyorsgomb, kötelező gyári lejárat, egyedi matricaszöveg és külön sablon.
+- **Sorszám:** egyszerű futó szám (1, 2, 3 …). A következő szám és az újrakezdés (soha / naponta / havonta) az Admin → Beállítások alatt állítható.
+- **Matrica:** alapból a sorszám és a fogyaszthatóság dátuma és ideje, pl. `#4` / `Fog: 2026.12.31. 15:20`.
+- **Napló:** havi `output/haccp_ÉÉÉÉ_HH.docx` és `.xlsx` fájlok, amelyek a sablonból jönnek létre. Lásd: [templates/README.md](templates/README.md).
+- **Matrica szerkesztése:** a 2 soros szöveg nyomtatás előtt átírható. Van egyedi matrica mód is, naplózás nélkül.
+- **Logó vízjel:** a feltöltött logót halvány pontmintával a matrica hátterébe nyomtatja. A B1 nem tud szürkét nyomtatni, ezért a „halványság” állítható pontsűrűséggel készül.
+- **Admin:** termékek kezelése, beállítások és sablon feltöltése, opcionális PIN-kóddal.
+- **Óraátállítás:** a „+8 óra” mindig 8 valódi órát jelent.
+
+## Telepítés és indítás
+
+Python 3.11 vagy újabb kell.
+
+### Windows
+1. Telepítsd a Pythont a [python.org](https://www.python.org/downloads/) oldalról, és pipáld be az „Add to PATH” opciót.
+2. Kattints duplán a `start_windows.bat` fájlra. Első indításkor magától telepíti a szükséges csomagokat.
+3. Nyisd meg a böngészőben: http://localhost:8000
+
+### Linux / Raspberry Pi
+```sh
+chmod +x start_linux.sh
+./start_linux.sh
+```
+
+### Android tablet (Termux) – a szerver magán a tableten fut
+```sh
+pkg install python python-pillow python-lxml rust
+pip install -r requirements.txt
+python run.py
+```
+Ezután a tablet Chrome böngészőjében nyisd meg a `http://localhost:8000` címet. Localhoston a kamera és a Web Bluetooth HTTPS nélkül is működik.
+> Megjegyzés: Termuxon a `pydantic-core` és a `cryptography` fordítása hosszú lehet. Ha gond van vele, egy kis Windows/Linux gép egyszerűbb és stabilabb megoldás.
+
+### HTTPS (ha a tablet egy másik gépen futó szervert ér el)
+A kamera és a Web Bluetooth csak HTTPS-en vagy `localhost` címen működik.
+```sh
+python make_cert.py          # önaláírt tanúsítvány a gép IP-címeire
+python run.py --https
+```
+Az első megnyitáskor a böngésző figyelmeztet. A „Speciális → Tovább” gombbal mehetsz tovább.
+
+## Nyomtatás (Admin → Beállítások → Nyomtatási mód)
+
+| Mód | Mikor használd |
+| --- | --- |
+| **Bluetooth a böngészőből** | Androidos telefon vagy tablet Chrome-mal (iPhone-on a Bluefy böngésző). Koppints a fejléc piros **Csatlakozás** gombjára. |
+| **USB-kábel a szerver géphez** | A B1 USB-n csatlakozik a pultnál álló PC-hez vagy Pi-hez. Válaszd ki a soros portot (Windowson `COMx`, Linuxon `/dev/ttyACM0`). |
+| **Bluetooth a szerver gépről** | A szerver gép maga csatlakozik a B1-hez Bluetooth-on (`bleak`). |
+| **Nincs nyomtatás** | Csak napló készül. |
+
+A matricát minden módban a böngésző rajzolja meg (az előnézet pontosan az, ami kinyomtatódik). Szerveroldali módban a szerver csak továbbítja a nyomtatónak.
+
+Ha a matrica elcsúszik vagy fejjel lefelé jön ki, használd a „Középre igazítás a nyomtatófejen”, a „Fejjel lefelé (180°)” és a „Nyomtatási sötétség” beállításokat.
+
+## API
+
+| Végpont | Leírás |
+| --- | --- |
+| `GET /api/products` | Termékek (`?quick=true`: csak gyorsgombok) |
+| `POST /api/products` | Új termék |
+| `PUT /api/products/{id}` | Termék módosítása (admin) |
+| `DELETE /api/products/{id}` | Termék törlése (admin). A naplóbejegyzések megmaradnak. |
+| `POST /api/parse-barcode` | Vonalkód elemzése, a termék és a GS1 lejárat kinyerése |
+| `POST /api/thaw/preview` | Kiszámolt idők és matrica-előnézet mentés nélkül |
+| `POST /api/thaw` | Kiolvasztás rögzítése: adatbázis, Word/Excel napló, matrica sorai |
+| `GET /api/logs/today`, `GET /api/logs?day=ÉÉÉÉ-HH-NN` | Napi lista |
+| `GET /api/export-docx`, `GET /api/export-xlsx` | Havi napló letöltése (`?month=ÉÉÉÉ-HH&template=…`) |
+| `POST /api/documents/rebuild` | Havi napló újraépítése az adatbázisból (admin) |
+| `POST /api/templates` | Sablon feltöltése (admin) |
+| `GET/PUT /api/settings`, `POST/DELETE /api/logo` | Beállítások és logó |
+| `POST /api/print-image` | Matrica képének nyomtatása USB-n vagy a szerver Bluetooth-án |
+
+Interaktív dokumentáció: http://localhost:8000/docs
+
+## Fejlesztés
+
+```sh
+pip install -r requirements.txt
+pytest
+```
+
+Mappák: `app/` (backend), `static/` (frontend), `templates/` (sablonok), `data/` (SQLite adatbázis és logó), `output/` (havi naplók). A `data/` és `output/` mappák nem kerülnek a gitbe. **Ezekről rendszeresen készíts biztonsági mentést.**

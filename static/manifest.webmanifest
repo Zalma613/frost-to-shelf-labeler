@@ -1,0 +1,10 @@
+{
+  "name": "Fresh Corner Kiolvasztás",
+  "short_name": "Kiolvasztás",
+  "start_url": "/static/index.html",
+  "display": "standalone",
+  "background_color": "#f3f5f4",
+  "theme_color": "#0f5132",
+  "lang": "hu",
+  "icons": []
+}
