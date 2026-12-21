@@ -4,7 +4,8 @@
 //   +-----------+-------+
 //   |    #4     | (róka)|
 //   +-----------+-------+
-//   |  Fog: 2026.12.31. 15:00 |
+//   | Fogyasztható / Consume by |
+//   |   2026.12.31. 15:00       |
 //   +-------------------+
 // A logó halvány pontmintával (Bayer dithering) készül, mert a hőnyomtató
 // szürkét nem tud – a halványság a pontok sűrűsége (fix, nincs rá beállítás).
@@ -124,8 +125,15 @@ export function renderLabel(canvas, lines, s) {
     if (txt[0]) drawLine(ctx, txt[0], { ...top, h: top.h * 0.95 }, 800);
 
     if (rest.length) {
-      const rowH = (inner.h - topH) / rest.length;
-      rest.forEach((t, i) => drawLine(ctx, t, { x: inner.x, y: inner.y + topH + i * rowH, w: inner.w, h: rowH * 0.9 }, 700));
+      // a „Consume by” feliratú sor kicsi, a többi teljes magasságú
+      const wts = rest.map((t) => (/consume by/i.test(t) ? 0.45 : 1));
+      const total = wts.reduce((a, b) => a + b, 0), avail = inner.h - topH;
+      let y = inner.y + topH;
+      rest.forEach((t, i) => {
+        const rowH = avail * wts[i] / total;
+        drawLine(ctx, t, { x: inner.x, y, w: inner.w, h: rowH * 0.9 }, wts[i] < 1 ? 600 : 700);
+        y += rowH;
+      });
     }
   }
 

@@ -355,7 +355,7 @@ function productFormHtml(p, { learn = false } = {}) {
     <label class="field"><span>Következő sorszám</span><input class="input" name="seq_next" type="number" min="1" max="999999" value="${v("seq_next", 1)}"></label>
     <label class="field"><span>Sorrend a listában</span><input class="input" name="sort_order" type="number" value="${v("sort_order", 0)}"></label>
     <label class="field full"><span>Saját matricaszöveg</span>
-      <input class="input" name="custom_label_text" maxlength="300" value="${v("custom_label_text")}" placeholder="#{kod} | Fog: {fog}">
+      <input class="input" name="custom_label_text" maxlength="300" value="${v("custom_label_text")}" placeholder="#{kod} | {nev} | {fog}">
       <small class="muted">Helyőrzők: {kod} {nev} {kategoria} {fog} {kiolv} {kivet} {gyari} {db} · új sor: |</small></label>
     <label class="field full"><span>Külön napló-sablon</span><input class="input" name="template_name" value="${v("template_name")}" placeholder="pl. kifli"></label>`}
     <datalist id="catList">${[...new Set(state.products.map((x) => x.category))].map((c) => `<option value="${esc(c)}">`).join("")}</datalist>
@@ -561,7 +561,7 @@ $("#productForm").addEventListener("submit", async (e) => {
 });
 
 // --- Beállítások ---
-const SAMPLE = ["#4", "Fog: 2026.12.31. 15:00"];
+const SAMPLE = ["#4", "Fogyasztható / Consume by", "2026.12.31. 15:00"];
 function settingsFromForm() {
   const out = {};
   for (const el of $("#settingsForm").elements) {

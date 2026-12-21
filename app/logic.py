@@ -235,7 +235,7 @@ def find_product(products: list[dict], lookup_codes: list[str]) -> dict | None:
 # Matrica szöveg
 # ---------------------------------------------------------------------------
 
-DEFAULT_LABEL_TEMPLATE = "#{kod}\nFog: {fog}"
+DEFAULT_LABEL_TEMPLATE = "#{kod}\nFogyasztható / Consume by\n{fog}"
 
 
 def label_fields(rec: dict) -> dict[str, str]:

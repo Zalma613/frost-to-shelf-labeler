@@ -85,7 +85,7 @@ def test_find_product_gtin_matches_ean13():
 
 def test_label_lines():
     rec = {"thaw_code": "4", "consume_until": "2026-12-31T15:20:00+01:00", "product_name": "Wrap"}
-    assert logic.build_label_lines(rec, None) == ["#4", "Fog: 2026.12.31. 15:20"]
+    assert logic.build_label_lines(rec, None) == ["#4", "Fogyasztható / Consume by", "2026.12.31. 15:20"]
     assert logic.build_label_lines(rec, "{nev} | #{kod} | {ismeretlen}") == ["Wrap", "#4", "{ismeretlen}"]
 
 
@@ -139,17 +139,17 @@ def test_full_flow(client, tmp_path):
 
     prev = client.post("/api/thaw/preview", json={"product_id": pid}).json()
     assert prev["thaw_code"] == "4"
-    assert prev["label_lines"][0] == "#4" and prev["label_lines"][1].startswith("Fog: ")
+    assert prev["label_lines"][0] == "#4" and prev["label_lines"][2][:4] == "2026"
     # közben valaki más kiolvaszt -> a megerősítő kártyán szerkesztett „#4” „#5”-re javul,
     # de a dátumban lévő 4-esek nem változnak
     t0 = client.post("/api/thaw", json={"product_id": pid}).json()
     t1 = client.post("/api/thaw", json={"product_id": pid, "factory_expiry": "2027-01-15", "quantity": 2,
-                                        "label_lines": ["#4", "Fog: 2027.04.14. 14:44"],
+                                        "label_lines": ["#4", "Fogyasztható / Consume by", "2027.04.14. 14:44"],
                                         "preview_code": "4"}).json()
     t2 = client.post("/api/thaw", json={"product_id": pid}).json()
     assert t1["documents"]["errors"] == []
     assert [t0["log"]["thaw_code"], t1["log"]["thaw_code"], t2["log"]["thaw_code"]] == ["4", "5", "6"]
-    assert t1["label_lines"] == ["#5", "Fog: 2027.04.14. 14:44"]
+    assert t1["label_lines"] == ["#5", "Fogyasztható / Consume by", "2027.04.14. 14:44"]
     assert len(client.get("/api/logs/today").json()) == 3
     products = {p["id"]: p for p in client.get("/api/products").json()}
     assert products[pid]["seq_next"] == 7
