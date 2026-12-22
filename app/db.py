@@ -81,6 +81,9 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "seq_reset": "never",             # never | daily | monthly – mikor induljon újra 1-től a sorszám (termékenként)
     "time_rounding": "safe",          # safe | minute – a matricán szereplő idők kerekítése egész órára
     "label_template": "",             # üres = alapsablon; a termék saját matricaszövege ezt felülírja
+    "label_show_code": "1", "label_show_name": "1", "label_show_fog": "1",   # matrica elemei: kód, név, fogyasztható-határidő
+    "label_show_thaw": "0", "label_show_factory": "0",                       # kiolvasztás ideje, gyári lejárat
+    "label_show_logo": "0", "label_logo": "",                                # logó (üres = alaplogó), data:image/png
     "ask_qty_on_scan": "0",           # 0|1 – beolvasás után kérdezze meg a darabszámot (alapból ki)
     "label_width_mm": "40",
     "label_height_mm": "20",

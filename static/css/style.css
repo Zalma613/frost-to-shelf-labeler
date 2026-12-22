@@ -655,3 +655,8 @@ main { padding-top: 6px; padding-bottom: 24px; }
 @media (prefers-reduced-motion: reduce) { .undo-bar { transition: none; } .undo-bar.show .undo-timer { animation: none; display: none; } }
 .chip .chip-n { margin-left: 6px; opacity: .7; font-weight: 500; }
 .printer-pill[data-state="neutral"] .dot { background: var(--ink-3); }
+
+.toggles { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); column-gap: 16px; }
+.toggles > .muted { grid-column: 1 / -1; font-size: .85rem; }
+.logo-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.logo-prev { height: 44px; max-width: 120px; object-fit: contain; background: #fff; border-radius: 8px; padding: 4px; }

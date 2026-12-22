@@ -1029,3 +1029,30 @@ def test_expiry_dotmatrix_dots_lost():
     assert vision.parse_expiry("LOT : K1012\n1081127\n59951971000436", t) == "2027-11-08"
     assert vision.parse_expiry("FF/08.11.27", t) == "2027-11-08"
     assert vision.parse_expiry("5995197000436\n12480733", t) is None
+
+
+# ---------------------------------------------------------------- matrica elemei (kapcsolók, logó)
+
+def test_label_toggles_build_template(client):
+    def lines(**vals):
+        r = client.put("/api/settings", json={"values": vals})
+        assert r.status_code == 200, r.text
+        return logic.build_label_lines(
+            {"thaw_code": "4", "product_name": "Wrap", "label_consume_until": "2026-12-31T15:00:00+01:00",
+             "label_thawed_at": "2026-12-21T15:00:00+01:00", "factory_expiry": "2027-01-15"},
+            logic.settings_template(db.get_settings(db.connect())))
+    assert lines(label_show_code="1", label_show_name="1", label_show_fog="1")[0] == "#4 Wrap"
+    assert lines(label_show_code="0")[0] == "Wrap"
+    assert lines(label_show_name="0", label_show_code="1")[0] == "#4"
+    l = lines(label_show_thaw="1", label_show_factory="1", label_show_name="1", label_show_code="1")
+    assert len(l) == 4 and l[1].startswith("Fog:") and l[2].startswith("Kiolv:") and l[3].startswith("Gyári:")
+    assert lines(label_show_thaw="0", label_show_factory="0")[1] == "Fogyasztható / Consume by"
+
+
+def test_label_toggles_need_some_text_and_logo_validated(client):
+    r = client.put("/api/settings", json={"values": {"label_show_code": "0", "label_show_name": "0", "label_show_fog": "0"}})
+    assert r.status_code == 400
+    assert client.put("/api/settings", json={"values": {"label_show_logo": "2"}}).status_code == 400
+    assert client.put("/api/settings", json={"values": {"label_logo": "http://x/y.png"}}).status_code == 400
+    ok = client.put("/api/settings", json={"values": {"label_show_logo": "1", "label_logo": "data:image/png;base64,iVBORw0KGgo="}})
+    assert ok.status_code == 200 and ok.json()["label_show_logo"] == "1" and ok.json()["label_logo"].startswith("data:image/png")

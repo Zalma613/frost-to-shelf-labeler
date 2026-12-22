@@ -1,7 +1,7 @@
 // Matrica kirajzolása <canvas>-ra: 203 DPI = 8 pont/mm, 1 bites fekete-fehér.
 //
 // Elrendezés: első sor (sorszám + név), alatta a „Fogyasztható / Consume by” felirat és a határidő.
-// A matricára nem kerül logó.
+// Opcionális logó (s.label_show_logo = "1"): bal oldalon, mellette a szöveg. Saját logó: s.label_logo (data URL), különben az alaplogó.
 
 export const DPMM = 8;
 export const HEAD_PX = 384;
@@ -41,6 +41,23 @@ function drawLine(ctx, text, box, weight) {
   ctx.fillText(text, cx, cy);
 }
 
+const DEFAULT_LOGO = "/static/img/brand/logo-mark-positive.svg";
+const logoCache = new Map();   // src -> Image (betöltve) | null (hiba)
+export const logoSrc = (s) => s.label_logo || DEFAULT_LOGO;
+
+/** Betölti a logót (nyomtatás előtt kell megvárni). Mindig teljesül. */
+export function loadLogo(s) {
+  if (s.label_show_logo !== "1") return Promise.resolve();
+  const src = logoSrc(s);
+  if (logoCache.has(src)) return Promise.resolve();
+  return new Promise((res) => {
+    const im = new Image();
+    im.onload = () => { logoCache.set(src, im); res(); window.dispatchEvent(new Event("logoready")); };
+    im.onerror = () => { logoCache.set(src, null); res(); };
+    im.src = src;
+  });
+}
+
 /** Kirajzolja a matricát. lines: 1–4 sor; az első sor a sorszám. */
 export function renderLabel(canvas, lines, s) {
   const { w, h } = labelSizePx(s);
@@ -50,7 +67,19 @@ export function renderLabel(canvas, lines, s) {
 
   const txt = (lines || []).map((l) => String(l ?? "").trim()).filter(Boolean).slice(0, 4);
   const m = Math.round(Math.min(w, h) * 0.06) + 2;          // margó
-  const inner = { x: m, y: m, w: w - 2 * m, h: h - 2 * m };
+  let inner = { x: m, y: m, w: w - 2 * m, h: h - 2 * m };
+
+  if (s.label_show_logo === "1") {
+    const im = logoCache.get(logoSrc(s));
+    if (im === undefined) loadLogo(s);                       // betöltés után a „logoready” esemény újrarajzoltatja
+    else if (im) {
+      const lh = inner.h, lw = Math.min(Math.round(inner.w * 0.32), Math.round(lh * im.width / im.height));
+      const sc = Math.min(lw / im.width, lh / im.height), dw = Math.round(im.width * sc), dh = Math.round(im.height * sc);
+      ctx.drawImage(im, inner.x, inner.y + Math.round((lh - dh) / 2), dw, dh);
+      const gap = Math.max(4, Math.round(m / 2));
+      inner = { ...inner, x: inner.x + dw + gap, w: inner.w - dw - gap };
+    }
+  }
 
   if (txt.length) {
     const rest = txt.slice(1);
