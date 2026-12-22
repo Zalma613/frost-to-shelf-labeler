@@ -8,7 +8,7 @@ import sqlite3
 import time
 from pathlib import Path
 from contextlib import asynccontextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Literal, Optional
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile
@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import a4, db, documents, logic, netinfo, printer, vision
+from . import a4, db, documents, logic, netinfo, printer, vision, wordedit
 from .db import BASE_DIR, RESOURCE_DIR, DATA_DIR, get_conn, get_settings, init_db, row_to_log, row_to_product
 
 @asynccontextmanager
@@ -87,11 +87,19 @@ def _store_seq(conn, pid: int, seq: int, when: datetime) -> None:
                  (seq, logic.seq_period(mode, when), pid))
 
 
+FAVORITE_DAYS = 30
+
+
 def _decorate(conn, products: list[dict]) -> list[dict]:
     mode = get_settings(conn).get("seq_reset") or "never"
     when = logic.now()
+    since = (when - timedelta(days=FAVORITE_DAYS)).isoformat()
+    uses = {r["product_id"]: r["n"] for r in conn.execute(
+        "SELECT product_id, COUNT(*) AS n FROM thaw_logs WHERE product_id IS NOT NULL AND removed_at >= ? GROUP BY product_id",
+        (since,))}
     for p in products:
         p["seq_next"] = _seq_from_row(p, mode, when)
+        p["use_count"] = uses.get(p["id"], 0)     # kedvencek: az elmúlt 30 nap kiolvasztásai
     return products
 
 
@@ -459,6 +467,77 @@ def _deadline(l: dict) -> datetime:
     return datetime.fromisoformat(l.get("label_consume_until") or l["consume_until"])
 
 
+@app.get("/api/logs/recent")
+def logs_recent(days: int = Query(2, ge=1, le=14)):
+    """Az elmúlt napok kiolvasztásai termék + darabszám szerint összevonva, a legutóbbi elöl
+    (a „ugyanazt veszem ki, mint tegnap” gombokhoz)."""
+    since = (logic.now() - timedelta(days=days)).isoformat()
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM thaw_logs WHERE removed_at >= ? AND product_id IS NOT NULL ORDER BY id DESC",
+                            (since,)).fetchall()
+        existing = {r["id"] for r in conn.execute("SELECT id FROM products")}
+    out: dict[tuple[int, int], dict] = {}
+    for r in rows:
+        if r["product_id"] not in existing:
+            continue
+        key = (r["product_id"], r["quantity"])
+        item = out.setdefault(key, {"product_id": r["product_id"], "product_name": r["product_name_snapshot"],
+                                    "quantity": r["quantity"], "count": 0, "last_at": r["removed_at"]})
+        item["count"] += 1
+    return list(out.values())[:12]
+
+
+UNDO_WINDOW_MIN = 10
+
+
+@app.post("/api/logs/{log_id}/undo")
+def undo_log(log_id: int):
+    """Az elrontott rögzítés visszavonása: a sor törlődik, a sorszám visszaáll (ha közben nem lett újabb),
+    a havi Word/Excel napló az adatbázisból újraépül. Csak frissen rögzített tételre."""
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM thaw_logs WHERE id = ?", (log_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "A bejegyzés nem található.")
+        try:
+            too_old = logic.now() - datetime.fromisoformat(row["created_at"]) > timedelta(minutes=UNDO_WINDOW_MIN)
+        except (TypeError, ValueError):
+            too_old = True
+        if too_old:
+            raise HTTPException(409, "Ez a tétel már nem vonható vissza.")
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            conn.execute("DELETE FROM thaw_logs WHERE id = ?", (log_id,))
+            pid = row["product_id"]
+            if pid is not None and str(row["thaw_code"]).isdigit():
+                p = conn.execute("SELECT seq_last FROM products WHERE id = ?", (pid,)).fetchone()
+                if p and int(p["seq_last"] or 0) == int(row["thaw_code"]) and int(row["thaw_code"]) > 0:
+                    conn.execute("UPDATE products SET seq_last = ? WHERE id = ?", (int(row["thaw_code"]) - 1, pid))
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+    ym = row["removed_at"][:7]
+    y, m = int(ym[:4]), int(ym[5:7])
+    with get_conn() as conn:
+        rest = conn.execute("SELECT * FROM thaw_logs WHERE removed_at LIKE ? ORDER BY removed_at, id", (f"{ym}-%",)).fetchall()
+    result = documents.rebuild_month(y, m, [row_to_log(r) for r in rest])
+    if not result["errors"]:
+        with get_conn() as conn:
+            conn.execute("UPDATE thaw_logs SET doc_pending = 0, doc_pending_fmts = NULL WHERE removed_at LIKE ?", (f"{ym}-%",))
+    return {"ok": True, "documents": result}
+
+
+@app.post("/api/logs/{log_id}/reopen")
+def reopen_log(log_id: int):
+    """Az „Elfogyott” / „Kidobva” lezárás visszavonása: a tétel újra a pulton van."""
+    with get_conn() as conn:
+        row = conn.execute("SELECT status FROM thaw_logs WHERE id = ?", (log_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "A bejegyzés nem található.")
+        conn.execute("UPDATE thaw_logs SET status = 'open', closed_at = NULL WHERE id = ?", (log_id,))
+        return row_to_log(conn.execute("SELECT * FROM thaw_logs WHERE id = ?", (log_id,)).fetchone())
+
+
 @app.get("/api/logs/active")
 def logs_active():
     """A pulton lévő (még le nem zárt) tételek, a legközelebbi határidővel elöl (a lejártak is)."""
@@ -626,6 +705,98 @@ def rebuild(data: RebuildIn):
     return result
 
 
+# --- Word dokumentumok megnyitása és szerkesztése a böngészőben -------------
+
+WORD_NAME = re.compile(r"^[\w\-]+\.docx$", re.UNICODE)
+
+
+def _word_path(kind: str, name: str) -> Path:
+    if kind not in ("log", "paper") or not WORD_NAME.match(name):
+        raise HTTPException(400, "Érvénytelen fájlnév.")
+    cfg = documents.load_config()
+    base = documents.output_dir(cfg) if kind == "log" else wordedit.papers_dir(cfg)
+    path = base / name
+    if not path.is_file():
+        raise HTTPException(404, "Nincs ilyen fájl.")
+    return path
+
+
+@app.get("/api/word/papers", dependencies=[Depends(require_admin)])
+def list_papers():
+    d = wordedit.papers_dir(documents.load_config())
+    files = sorted((f for f in d.glob("*.docx") if f.is_file()), key=lambda f: f.stat().st_mtime, reverse=True) if d.exists() else []
+    return [{"name": f.name, "modified": datetime.fromtimestamp(f.stat().st_mtime).isoformat(timespec="minutes")} for f in files]
+
+
+@app.post("/api/word/papers", dependencies=[Depends(require_admin)], status_code=201)
+async def upload_paper(file: UploadFile = File(...)):
+    if not (file.filename or "").lower().endswith(".docx"):
+        raise HTTPException(400, "Csak .docx (Word) fájl tölthető fel.")
+    content = await file.read()
+    if len(content) > wordedit.MAX_BYTES:
+        raise HTTPException(400, "Túl nagy fájl (max 10 MB).")
+    d = wordedit.papers_dir(documents.load_config())
+    d.mkdir(parents=True, exist_ok=True)
+    name = wordedit.safe_filename(file.filename)
+    path = d / name
+    n = 2
+    while path.exists():                                   # meglévőt nem írunk felül
+        path = d / f"{Path(name).stem}_{n}.docx"
+        n += 1
+    tmp = d / f"{path.stem}.upload.tmp"
+    tmp.write_bytes(content)
+    try:
+        from docx import Document
+        Document(tmp)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise HTTPException(400, "Ez a fájl nem olvasható Word dokumentumként.")
+    tmp.replace(path)
+    return {"name": path.name}
+
+
+@app.get("/api/word/paper-file/{name}", dependencies=[Depends(require_admin)])
+def download_paper(name: str):
+    path = _word_path("paper", name)
+    return FileResponse(path, filename=path.name)
+
+
+@app.get("/api/word/{kind}/{name}", dependencies=[Depends(require_admin)])
+def open_word(kind: str, name: str):
+    try:
+        return wordedit.load(_word_path(kind, name))
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(422, "A dokumentum nem nyitható meg.")
+
+
+class WordSaveIn(BaseModel):
+    rev: str
+    blocks: list[dict] = Field(max_length=2000)
+
+
+@app.put("/api/word/{kind}/{name}", dependencies=[Depends(require_admin)])
+def save_word(kind: str, name: str, data: WordSaveIn):
+    path = _word_path(kind, name)
+    cfg = documents.load_config()
+    try:
+        return wordedit.save(path, data.rev, data.blocks, documents.output_dir(cfg) / "backup")
+    except wordedit.Conflict as e:
+        raise HTTPException(409, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/word/paper/{name}", dependencies=[Depends(require_admin)])
+def delete_paper(name: str):
+    path = _word_path("paper", name)
+    backup = documents.output_dir(documents.load_config()) / "backup"
+    backup.mkdir(parents=True, exist_ok=True)
+    path.replace(backup / f"{path.stem}_{datetime.now():%Y%m%d_%H%M%S}_torolt.docx")
+    return {"ok": True}
+
+
 @app.post("/api/templates", dependencies=[Depends(require_admin)])
 async def upload_template(file: UploadFile = File(...)):
     name = file.filename or ""
@@ -718,6 +889,14 @@ def admin_check():
 @app.get("/api/printer/ports")
 def printer_ports():
     return printer.list_serial_ports()
+
+
+@app.get("/api/printer/status")
+async def printer_status():
+    """Gyors ellenőrzés a szerveroldali nyomtatáshoz (nyomtatás előtt látszik, ha nincs kapcsolat)."""
+    with get_conn() as conn:
+        s = get_settings(conn)
+    return await printer.check_status(s)
 
 
 @app.post("/api/print-image")

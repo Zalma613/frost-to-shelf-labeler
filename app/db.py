@@ -11,7 +11,13 @@ if getattr(sys, "frozen", False):
     # Telepített (PyInstaller) változat: a csomagolt fájlok a RESOURCE_DIR-ben vannak,
     # a felhasználói adatok (adatbázis, napló, sablonok) frissítéskor is megmaradnak.
     RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
-    BASE_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "FrostToShelf"
+    if sys.platform == "win32":
+        _data_root = Path(os.environ.get("LOCALAPPDATA") or Path.home())
+    elif sys.platform == "darwin":
+        _data_root = Path.home() / "Library" / "Application Support"
+    else:
+        _data_root = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+    BASE_DIR = _data_root / "FrostToShelf"
     BASE_DIR.mkdir(parents=True, exist_ok=True)
 else:
     BASE_DIR = RESOURCE_DIR = Path(__file__).resolve().parent.parent

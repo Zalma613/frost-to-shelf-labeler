@@ -897,3 +897,126 @@ def test_month_summary(client):
     assert r["products"][0]["name"] == "Összesítő A" and r["products"][0]["events"] == 2
     assert client.get("/api/summary", params={"month": "2020-01"}).json()["events"] == 0
     assert client.get("/api/summary", params={"month": "x"}).status_code == 422
+
+
+# ---------------------------------------------------------------- Word szerkesztés a webappban
+
+def _paper_bytes(tmp_path):
+    d = Document()
+    d.add_heading("FELENGEDÉSI NAPLÓ", 1)
+    d.add_paragraph("2026 december")
+    t = d.add_table(rows=3, cols=2)
+    for i, r in enumerate(t.rows):
+        r.cells[0].text, r.cells[1].text = f"a{i}", f"b{i}"
+    f = tmp_path / "paper.docx"
+    d.save(f)
+    return f.read_bytes()
+
+
+def test_word_upload_edit_roundtrip(client, tmp_path):
+    up = client.post("/api/word/papers", files={"file": ("Felengedési napló.docx", _paper_bytes(tmp_path))})
+    assert up.status_code == 201
+    name = up.json()["name"]
+    assert name == "Felengedési_napló.docx"
+    assert client.get("/api/word/papers").json()[0]["name"] == name
+    doc = client.get(f"/api/word/paper/{name}").json()
+    assert [b["t"] for b in doc["blocks"]] == ["p", "p", "table"]
+    assert doc["blocks"][0]["heading"] is True
+    blocks = doc["blocks"]
+    blocks[1]["text"] = "2027 január"
+    rows = blocks[2]["rows"]
+    rows[1]["cells"][1] = "ÚJ"
+    rows.pop(0)                                            # törölt sor
+    rows.append({"src": None, "cells": ["x", "y"]})        # új sor
+    r = client.put(f"/api/word/paper/{name}", json={"rev": doc["rev"], "blocks": blocks})
+    assert r.status_code == 200, r.text
+    got = client.get(f"/api/word/paper/{name}").json()["blocks"]
+    assert got[1]["text"] == "2027 január"
+    assert [r["cells"] for r in got[2]["rows"]] == [["a1", "ÚJ"], ["a2", "b2"], ["x", "y"]]
+    assert got[0]["text"] == "FELENGEDÉSI NAPLÓ" and got[0]["heading"] is True       # formázás megmaradt
+    # elavult változat: ütközés, biztonsági mentés készült
+    assert client.put(f"/api/word/paper/{name}", json={"rev": doc["rev"], "blocks": blocks}).status_code == 409
+    assert list((tmp_path / "output" / "backup").glob("*_szerkesztes.docx"))
+
+
+def test_word_edit_rejects_bad_input(client, tmp_path):
+    assert client.post("/api/word/papers", files={"file": ("x.docx", b"nem docx")}).status_code == 400
+    assert client.post("/api/word/papers", files={"file": ("x.txt", b"a")}).status_code == 400
+    assert client.get("/api/word/paper/..%2Fconfig.docx").status_code in (400, 404)
+    assert client.get("/api/word/log/nincs.docx").status_code == 404
+    name = client.post("/api/word/papers", files={"file": ("p.docx", _paper_bytes(tmp_path))}).json()["name"]
+    doc = client.get(f"/api/word/paper/{name}").json()
+    doc["blocks"][2]["rows"][0]["cells"].append("sok")
+    assert client.put(f"/api/word/paper/{name}", json={"rev": doc["rev"], "blocks": doc["blocks"]}).status_code == 400
+    assert client.put(f"/api/word/paper/{name}", json={"rev": doc["rev"], "blocks": doc["blocks"][:1]}).status_code == 400
+
+
+def test_word_edit_monthly_log_and_delete(client, tmp_path):
+    p = documents.ensure_month_file("haccp_sablon", "docx", 2026, 12, documents.load_config())
+    doc = client.get(f"/api/word/log/{p.name}").json()
+    assert any(b["t"] == "table" for b in doc["blocks"])
+    assert client.put(f"/api/word/log/{p.name}", json={"rev": doc["rev"], "blocks": doc["blocks"]}).status_code == 200
+    name = client.post("/api/word/papers", files={"file": ("p.docx", _paper_bytes(tmp_path))}).json()["name"]
+    assert client.delete(f"/api/word/paper/{name}").status_code == 200
+    assert client.get("/api/word/papers").json() == []
+
+# ---------------------------------------------------------------- kényelmi funkciók
+
+def _wrap(client):
+    return next(p for p in client.get("/api/products").json() if p["name"] == "Wrap")
+
+
+def test_undo_thaw_restores_seq_and_log(client):
+    pid = _wrap(client)["id"]
+    a = client.post("/api/thaw", json={"product_id": pid}).json()["log"]
+    b = client.post("/api/thaw", json={"product_id": pid}).json()["log"]
+    assert client.post(f"/api/logs/{b['id']}/undo").json()["ok"]
+    assert [l["id"] for l in client.get("/api/logs").json()] == [a["id"]]
+    again = client.post("/api/thaw", json={"product_id": pid}).json()["log"]
+    assert again["thaw_code"] == b["thaw_code"]          # a sorszám visszaállt
+    # a régebbit visszavonva a számláló nem csúszik el (közben újabb született)
+    client.post(f"/api/logs/{a['id']}/undo")
+    assert client.post("/api/thaw/preview", json={"product_id": pid}).json()["thaw_code"] == str(int(again["thaw_code"]) + 1)
+    assert client.post("/api/logs/99999/undo").status_code == 404
+
+
+def test_undo_too_old(client):
+    pid = _wrap(client)["id"]
+    log = client.post("/api/thaw", json={"product_id": pid}).json()["log"]
+    old = (logic.now() - timedelta(minutes=30)).isoformat()
+    with db.get_conn() as conn:
+        conn.execute("UPDATE thaw_logs SET created_at = ? WHERE id = ?", (old, log["id"]))
+    assert client.post(f"/api/logs/{log['id']}/undo").status_code == 409
+
+
+def test_reopen_closed_log(client):
+    pid = _wrap(client)["id"]
+    log = client.post("/api/thaw", json={"product_id": pid}).json()["log"]
+    client.post(f"/api/logs/{log['id']}/close", json={"status": "discarded"})
+    assert client.get("/api/logs/active").json() == []
+    assert client.post(f"/api/logs/{log['id']}/reopen").json()["status"] == "open"
+    assert [l["id"] for l in client.get("/api/logs/active").json()] == [log["id"]]
+
+
+def test_recent_and_favorites(client):
+    prods = {p["name"]: p["id"] for p in client.get("/api/products").json()}
+    for _ in range(3):
+        client.post("/api/thaw", json={"product_id": prods["Wrap"], "quantity": 2})
+    client.post("/api/thaw", json={"product_id": prods["Hotdog kifli"]})
+    rec = client.get("/api/logs/recent?days=2").json()
+    assert [(r["product_name"], r["quantity"], r["count"]) for r in rec] == [("Hotdog kifli", 1, 1), ("Wrap", 2, 3)]
+    # 2 napnál régebbi nem szerepel
+    old = (logic.now() - timedelta(days=3)).isoformat()
+    with db.get_conn() as conn:
+        conn.execute("UPDATE thaw_logs SET removed_at = ? WHERE product_name_snapshot = 'Hotdog kifli'", (old,))
+    assert [r["product_name"] for r in client.get("/api/logs/recent?days=2").json()] == ["Wrap"]
+    uses = {p["name"]: p["use_count"] for p in client.get("/api/products").json()}
+    assert uses["Wrap"] == 3 and uses["Hotdog kifli"] == 1
+
+
+def test_printer_status_na_and_usb_missing(client):
+    assert client.get("/api/printer/status").json()["state"] in ("na", "ok", "off")
+    import asyncio
+    assert asyncio.run(printer.check_status({"print_mode": "a4"}))["state"] == "na"
+    r = asyncio.run(printer.check_status({"print_mode": "usb", "serial_port": "/dev/nincs-ilyen"}))
+    assert r["state"] == "off"

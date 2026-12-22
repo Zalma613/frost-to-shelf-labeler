@@ -5,6 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0a1722">
   <meta name="color-scheme" content="dark">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Kiolvasztás">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="format-detection" content="telephone=no">
   <title>Frost to Shelf</title>
   <link rel="icon" href="/static/img/brand/logo-badge-negative.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/static/img/brand/icons/icon-180.png">
@@ -54,8 +59,19 @@
       <span class="hero-cap"><span id="todayCap">tétel a pulton</span><span id="todaySub" class="hero-sub"></span></span></div>
     <div id="todayList" class="rows"></div>
 
+    <div id="recentBox" class="hidden">
+      <div class="section-head"><h2>Mint legutóbb</h2></div>
+      <div id="recentGrid" class="chips"></div>
+    </div>
+
     <div class="section-head"><h2>Mit veszel ki?</h2></div>
     <div id="quickGrid" class="chips"></div>
+
+    <section id="homeQr" class="panel connect hidden" aria-labelledby="homeQrTitle">
+      <h3 id="homeQrTitle">Megnyitás telefonon</h3>
+      <canvas id="homeQrCanvas" class="qr" width="200" height="200" role="img" aria-label="QR-kód a szerver címével"></canvas>
+      <p id="homeQrUrl" class="muted"></p>
+    </section>
 
     <div class="home-tools">
       <button id="customBtn" type="button" class="link-btn"><svg class="ico"><use href="#i-pen"/></svg>Egyedi matrica</button>
@@ -194,11 +210,36 @@
         <a id="dlXlsx" class="btn btn-quiet" href="#"><svg class="ico"><use href="#i-down"/></svg>Excel (.xlsx)</a>
       </div>
       <div id="docFiles" class="rows rows-compact"></div>
+    </div>
+
+    <div class="panel" id="papersPanel">
+      <div class="section-head"><h2>Word papírok</h2>
+        <label class="btn btn-quiet btn-sm" for="paperFile"><svg class="ico"><use href="#i-log"/></svg>Feltöltés</label>
+        <input id="paperFile" type="file" class="hidden" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"></div>
+      <p class="muted">Töltsd fel a Word (.docx) papírokat, itt megnyitva közvetlenül szerkeszthetők.</p>
+      <div id="paperList" class="rows rows-compact"></div>
+    </div>
+
+    <div class="panel">
       <div class="danger-zone"><button id="rebuildBtn" type="button" class="btn btn-danger btn-sm">Napló újraépítése</button></div>
     </div>
   </section>
 
   <!-- ======================= ADMIN ======================= -->
+  <!-- ======================= WORD SZERKESZTŐ ======================= -->
+  <section id="view-doc" class="view hidden" role="tabpanel" aria-labelledby="tab-log">
+    <div class="section-head">
+      <button id="docBack" type="button" class="btn btn-quiet btn-sm">Vissza</button>
+      <h2 id="docTitle"></h2>
+    </div>
+    <div id="docBody" class="docpage" aria-label="Dokumentum szerkesztése"></div>
+    <div class="row-wrap docbar">
+      <button id="docSave" type="button" class="btn btn-go" disabled><span class="btn-text">Mentés</span></button>
+      <button id="docDl" type="button" class="btn btn-quiet"><svg class="ico"><use href="#i-down"/></svg>Letöltés</button>
+      <button id="docDel" type="button" class="btn btn-danger btn-sm hidden">Törlés</button>
+    </div>
+  </section>
+
   <section id="view-admin" class="view hidden" role="tabpanel" aria-labelledby="tab-admin">
     <div id="adminLock" class="panel lock hidden">
       <img src="/static/img/brand/ui/logo-lockup-stacked.svg" alt="Frost to Shelf" class="lock-logo">
@@ -323,6 +364,12 @@
 </main>
 
 <div id="toast" class="toast" role="status" aria-live="polite"><svg class="ico toast-ico"><use href="#i-check"/></svg><span class="toast-text"></span></div>
+
+<div id="undoBar" class="undo-bar" role="status" aria-live="polite">
+  <span class="undo-text"></span>
+  <button type="button" class="undo-btn">Visszavonás</button>
+  <span class="undo-timer" aria-hidden="true"></span>
+</div>
 
 <script type="module" src="/static/js/app.js"></script>
 </body>
