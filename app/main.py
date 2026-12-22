@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import a4, db, documents, logic, netinfo, printer, vision
+from . import a4, db, documents, logic, netinfo, printer, vision, wordedit
 from .db import BASE_DIR, RESOURCE_DIR, DATA_DIR, get_conn, get_settings, init_db, row_to_log, row_to_product
 
 @asynccontextmanager
@@ -624,6 +624,98 @@ def rebuild(data: RebuildIn):
             conn.execute("UPDATE thaw_logs SET doc_pending = 0, doc_pending_fmts = NULL WHERE removed_at LIKE ?",
                          (f"{y:04d}-{m:02d}-%",))
     return result
+
+
+# --- Word dokumentumok megnyitása és szerkesztése a böngészőben -------------
+
+WORD_NAME = re.compile(r"^[\w\-]+\.docx$", re.UNICODE)
+
+
+def _word_path(kind: str, name: str) -> Path:
+    if kind not in ("log", "paper") or not WORD_NAME.match(name):
+        raise HTTPException(400, "Érvénytelen fájlnév.")
+    cfg = documents.load_config()
+    base = documents.output_dir(cfg) if kind == "log" else wordedit.papers_dir(cfg)
+    path = base / name
+    if not path.is_file():
+        raise HTTPException(404, "Nincs ilyen fájl.")
+    return path
+
+
+@app.get("/api/word/papers", dependencies=[Depends(require_admin)])
+def list_papers():
+    d = wordedit.papers_dir(documents.load_config())
+    files = sorted((f for f in d.glob("*.docx") if f.is_file()), key=lambda f: f.stat().st_mtime, reverse=True) if d.exists() else []
+    return [{"name": f.name, "modified": datetime.fromtimestamp(f.stat().st_mtime).isoformat(timespec="minutes")} for f in files]
+
+
+@app.post("/api/word/papers", dependencies=[Depends(require_admin)], status_code=201)
+async def upload_paper(file: UploadFile = File(...)):
+    if not (file.filename or "").lower().endswith(".docx"):
+        raise HTTPException(400, "Csak .docx (Word) fájl tölthető fel.")
+    content = await file.read()
+    if len(content) > wordedit.MAX_BYTES:
+        raise HTTPException(400, "Túl nagy fájl (max 10 MB).")
+    d = wordedit.papers_dir(documents.load_config())
+    d.mkdir(parents=True, exist_ok=True)
+    name = wordedit.safe_filename(file.filename)
+    path = d / name
+    n = 2
+    while path.exists():                                   # meglévőt nem írunk felül
+        path = d / f"{Path(name).stem}_{n}.docx"
+        n += 1
+    tmp = d / f"{path.stem}.upload.tmp"
+    tmp.write_bytes(content)
+    try:
+        from docx import Document
+        Document(tmp)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise HTTPException(400, "Ez a fájl nem olvasható Word dokumentumként.")
+    tmp.replace(path)
+    return {"name": path.name}
+
+
+@app.get("/api/word/paper-file/{name}", dependencies=[Depends(require_admin)])
+def download_paper(name: str):
+    path = _word_path("paper", name)
+    return FileResponse(path, filename=path.name)
+
+
+@app.get("/api/word/{kind}/{name}", dependencies=[Depends(require_admin)])
+def open_word(kind: str, name: str):
+    try:
+        return wordedit.load(_word_path(kind, name))
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(422, "A dokumentum nem nyitható meg.")
+
+
+class WordSaveIn(BaseModel):
+    rev: str
+    blocks: list[dict] = Field(max_length=2000)
+
+
+@app.put("/api/word/{kind}/{name}", dependencies=[Depends(require_admin)])
+def save_word(kind: str, name: str, data: WordSaveIn):
+    path = _word_path(kind, name)
+    cfg = documents.load_config()
+    try:
+        return wordedit.save(path, data.rev, data.blocks, documents.output_dir(cfg) / "backup")
+    except wordedit.Conflict as e:
+        raise HTTPException(409, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/word/paper/{name}", dependencies=[Depends(require_admin)])
+def delete_paper(name: str):
+    path = _word_path("paper", name)
+    backup = documents.output_dir(documents.load_config()) / "backup"
+    backup.mkdir(parents=True, exist_ok=True)
+    path.replace(backup / f"{path.stem}_{datetime.now():%Y%m%d_%H%M%S}_torolt.docx")
+    return {"ok": True}
 
 
 @app.post("/api/templates", dependencies=[Depends(require_admin)])

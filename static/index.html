@@ -194,11 +194,36 @@
         <a id="dlXlsx" class="btn btn-quiet" href="#"><svg class="ico"><use href="#i-down"/></svg>Excel (.xlsx)</a>
       </div>
       <div id="docFiles" class="rows rows-compact"></div>
+    </div>
+
+    <div class="panel" id="papersPanel">
+      <div class="section-head"><h2>Word papírok</h2>
+        <label class="btn btn-quiet btn-sm" for="paperFile"><svg class="ico"><use href="#i-log"/></svg>Feltöltés</label>
+        <input id="paperFile" type="file" class="hidden" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"></div>
+      <p class="muted">Töltsd fel a Word (.docx) papírokat, itt megnyitva közvetlenül szerkeszthetők.</p>
+      <div id="paperList" class="rows rows-compact"></div>
+    </div>
+
+    <div class="panel">
       <div class="danger-zone"><button id="rebuildBtn" type="button" class="btn btn-danger btn-sm">Napló újraépítése</button></div>
     </div>
   </section>
 
   <!-- ======================= ADMIN ======================= -->
+  <!-- ======================= WORD SZERKESZTŐ ======================= -->
+  <section id="view-doc" class="view hidden" role="tabpanel" aria-labelledby="tab-log">
+    <div class="section-head">
+      <button id="docBack" type="button" class="btn btn-quiet btn-sm">Vissza</button>
+      <h2 id="docTitle"></h2>
+    </div>
+    <div id="docBody" class="docpage" aria-label="Dokumentum szerkesztése"></div>
+    <div class="row-wrap docbar">
+      <button id="docSave" type="button" class="btn btn-go" disabled><span class="btn-text">Mentés</span></button>
+      <button id="docDl" type="button" class="btn btn-quiet"><svg class="ico"><use href="#i-down"/></svg>Letöltés</button>
+      <button id="docDel" type="button" class="btn btn-danger btn-sm hidden">Törlés</button>
+    </div>
+  </section>
+
   <section id="view-admin" class="view hidden" role="tabpanel" aria-labelledby="tab-admin">
     <div id="adminLock" class="panel lock hidden">
       <img src="/static/img/brand/ui/logo-lockup-stacked.svg" alt="Frost to Shelf" class="lock-logo">
