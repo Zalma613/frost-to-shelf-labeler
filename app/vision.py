@@ -75,7 +75,7 @@ def _valid(y: int, m: int, d: int) -> bool:
 
 MAX_EXPIRY_YEARS = 3
 # A csupasz, 6 jegyű tartalék mintát csak lejáratra utaló szó mellett fogadjuk el (különben egy tételszám is dátumnak látszana)
-_EXPIRY_WORD = re.compile(r"(?<![A-ZÁÉÍÓÖŐÚÜŰ])(?:EXP|BBE|BB|MHD|LEJ|FF|MIN|FOGY|BEST|USE)")
+_EXPIRY_WORD = re.compile(r"(?<![A-ZÁÉÍÓÖŐÚÜŰ])(?:EXP|BBE|BB|MHD|LEJ|FF|FE|EF|MIN|FOGY|BEST|USE)")
 
 
 def _shift_years(d: date, years: int) -> date:
@@ -109,7 +109,7 @@ def find_dates(text: str, today: date | None = None) -> list[str]:
         if mo:
             add(int(m[3]), mo, int(m[1]))
     if not out:
-        # Pontozott nyomtatás: a pontok és az "FF/" előtag gyakran elvész ("FF/08.11.27" -> "FF1081127"). Csak akkor,
+        # Pontozott nyomtatás (az OCR az FF-et gyakran FE-nek olvassa): a pontok és az "FF/" előtag gyakran elvész ("FF/08.11.27" -> "FF1081127"). Csak akkor,
         # ha másként nincs dátum, és a számhoz tartozó sorban lejáratra utaló szó van.
         for line in t.splitlines():
             if not _EXPIRY_WORD.search(line.upper()):

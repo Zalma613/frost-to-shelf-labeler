@@ -13,7 +13,7 @@ function fixDigits(text) {
 }
 
 export const MAX_EXPIRY_YEARS = 3;
-const EXPIRY_WORD = /(?<![A-ZÁÉÍÓÖŐÚÜŰ])(?:EXP|BBE|BB|MHD|LEJ|FF|MIN|FOGY|BEST|USE)/;
+const EXPIRY_WORD = /(?<![A-ZÁÉÍÓÖŐÚÜŰ])(?:EXP|BBE|BB|MHD|LEJ|FF|FE|EF|MIN|FOGY|BEST|USE)/;
 
 /** Visszaadja az összes elfogadható dátumot ("YYYY-MM-DD"). `today`: Date; az érvényes tartomány: ma − 1 év … ma + 3 év. */
 export function findDates(text, today = new Date()) {

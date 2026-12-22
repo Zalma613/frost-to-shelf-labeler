@@ -426,6 +426,7 @@ def test_expiry_ocr_narrow_range_and_ambiguity():
     assert vision.parse_expiry("LOT 120635", t) is None
     assert vision.parse_expiry("FF/08.11.27", t) == "2027-11-08"
     assert vision.parse_expiry("FF 1081127", t) == "2027-11-08"
+    assert vision.parse_expiry("LOT : K1012\nFE/081127", t) == "2027-11-08"   # a valódi wrap fotó: az OCR az FF-et FE-nek olvassa
     assert vision.parse_expiry("1081127", t) is None                      # lejáratra utaló szó nélkül nem dátum
     assert vision.parse_expiry("2041.01.01", t) is None
     assert vision.parse_expiry("2029.12.23", t) is None and vision.parse_expiry("2029.12.22", t) == "2029-12-22"

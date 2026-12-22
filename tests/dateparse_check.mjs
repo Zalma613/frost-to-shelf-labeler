@@ -11,6 +11,7 @@ const checks = [
   ["2041.01.01", (r) => r.date === null],
   ["FF 1081127", (r) => r.date === "2027-11-08"],
   ["1081127", (r) => r.date === null],
+  ["LOT : K1012\nFE/081127", (r) => r.date === "2027-11-08"],
 ];
 for (const [i, ok] of checks) { const r = analyzeExpiry(i, t); if (!ok(r)) { bad++; console.log("FAIL2", i, JSON.stringify(r)); } }
 if (bad) process.exit(1);
