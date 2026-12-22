@@ -38,9 +38,9 @@ try:
         sys.exit("A csomagolt alkalmazás nem indult el")
     img = "data:image/jpeg;base64," + base64.b64encode(Path("tests/scan/gs1_screen_photo.jpg").read_bytes()).decode()
     r = call("/api/scan", {"image": img, "mode": "code"})
-    print("vonalkód:", r.get("code"))
+    print("vonalkód:", ascii(r.get("code")))
     if not r.get("code"):
         sys.exit("A csomagolt vonalkód-olvasó nem talált kódot")
-    print("OCR szöveg:", call("/api/scan", {"image": img, "mode": "expiry"}).get("text"))
+    print("OCR szöveg:", ascii(call("/api/scan", {"image": img, "mode": "expiry"}).get("text")))
 finally:
     proc.kill()
