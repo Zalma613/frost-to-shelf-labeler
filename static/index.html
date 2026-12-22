@@ -54,8 +54,19 @@
       <span class="hero-cap"><span id="todayCap">tétel a pulton</span><span id="todaySub" class="hero-sub"></span></span></div>
     <div id="todayList" class="rows"></div>
 
+    <div id="recentBox" class="hidden">
+      <div class="section-head"><h2>Mint legutóbb</h2></div>
+      <div id="recentGrid" class="chips"></div>
+    </div>
+
     <div class="section-head"><h2>Mit veszel ki?</h2></div>
     <div id="quickGrid" class="chips"></div>
+
+    <section id="homeQr" class="panel connect hidden" aria-labelledby="homeQrTitle">
+      <h3 id="homeQrTitle">Megnyitás telefonon</h3>
+      <canvas id="homeQrCanvas" class="qr" width="200" height="200" role="img" aria-label="QR-kód a szerver címével"></canvas>
+      <p id="homeQrUrl" class="muted"></p>
+    </section>
 
     <div class="home-tools">
       <button id="customBtn" type="button" class="link-btn"><svg class="ico"><use href="#i-pen"/></svg>Egyedi matrica</button>
@@ -323,6 +334,12 @@
 </main>
 
 <div id="toast" class="toast" role="status" aria-live="polite"><svg class="ico toast-ico"><use href="#i-check"/></svg><span class="toast-text"></span></div>
+
+<div id="undoBar" class="undo-bar" role="status" aria-live="polite">
+  <span class="undo-text"></span>
+  <button type="button" class="undo-btn">Visszavonás</button>
+  <span class="undo-timer" aria-hidden="true"></span>
+</div>
 
 <script type="module" src="/static/js/app.js"></script>
 </body>
