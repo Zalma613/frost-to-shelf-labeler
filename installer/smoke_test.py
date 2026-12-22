@@ -24,7 +24,7 @@ def call(path, body=None):
         return json.loads(r.read())
 
 
-proc = subprocess.Popen([exe, "--port", port])
+proc = subprocess.Popen([exe, "--port", port, "--no-gui"])
 try:
     for _ in range(40):
         time.sleep(1)

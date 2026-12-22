@@ -13,6 +13,8 @@ zxing-cpp>=2.2
 rapidocr-onnxruntime>=1.2
 # HTTPS tanúsítvány generálásához (make_cert.py):
 cryptography>=42
+# QR-kód az asztali ablakban:
+segno>=1.6
 # Tesztekhez:
 pytest>=8
 httpx>=0.27

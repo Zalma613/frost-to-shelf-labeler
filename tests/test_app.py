@@ -1029,3 +1029,9 @@ def test_expiry_dotmatrix_dots_lost():
     assert vision.parse_expiry("LOT : K1012\n1081127\n59951971000436", t) == "2027-11-08"
     assert vision.parse_expiry("FF/08.11.27", t) == "2027-11-08"
     assert vision.parse_expiry("5995197000436\n12480733", t) is None
+
+
+def test_gui_qr_matrix():
+    from app.gui import qr_matrix
+    m = qr_matrix("https://192.168.1.5:8000")
+    assert len(m) == len(m[0]) >= 21 and any(any(r) for r in m)

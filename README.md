@@ -31,6 +31,9 @@ Python 3.11 vagy újabb kell.
 Töltsd le a legfrissebb `FrostToShelf-Setup-x.y.z.exe` fájlt a GitHub **Releases** oldalról, és futtasd. Rendszergazdai jog nem kell. Indítás után a böngésző magától megnyílik a http://localhost:8000 címen. Az adatok (adatbázis, napló, sablonok) a `%LOCALAPPDATA%\FrostToShelf` mappában vannak, és frissítéskor megmaradnak.
 Új kiadás: írd át a `VERSION` fájlt (pl. `1.1.0`), és told a `main` ágra: a GitHub Actions megépíti a telepítőt, és `v1.1.0` kiadásként csatolja. (Tag pusholása is működik.)
 
+### macOS (.dmg)
+A csomagolt app megnyitáskor kis ablakot mutat: a szerver állapotát, a gépen és a hálózaton elérhető címet, a telefonos QR-kódot és a „Leállítás és kilépés” gombot. Az ablak bezárása leállítja a szervert. Fejlesztéskor bárhol: `python run.py --gui` (Tk kell hozzá), ablak nélkül: `--no-gui`. Az app nincs aláírva: első indításkor jobb klikk → Megnyitás.
+
 ### Windows (Pythonnal)
 1. Telepítsd a Pythont a [python.org](https://www.python.org/downloads/) oldalról, és pipáld be az „Add to PATH” opciót.
 2. Kattints duplán a `start_windows.bat` fájlra. Első indításkor magától telepíti a szükséges csomagokat.
