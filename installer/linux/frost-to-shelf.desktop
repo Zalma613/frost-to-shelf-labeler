@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Frost to Shelf
+Comment=Fresh Corner kiolvasztás- és HACCP-napló
+Exec=/opt/frost-to-shelf/FrostToShelf
+Icon=frost-to-shelf
+Terminal=false
+Categories=Office;Utility;
