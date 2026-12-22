@@ -10,7 +10,7 @@ const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const state = {
   settings: {}, products: [], logs: [], view: "home",
-  dirty: { settings: false, form: false }, confirm: null, learnBarcode: null, learnExpiry: null, editing: null, customQty: 1,
+  dirty: { settings: false, form: false, doc: false }, confirm: null, learnBarcode: null, learnExpiry: null, editing: null, customQty: 1,
 };
 const printer = new NiimbotBle();
 
@@ -125,7 +125,7 @@ const todayIso = () => { const o = bp(new Date()); return `${o.year}-${p2(o.mont
 // ---------------------------------------------------------------------------
 // Navigáció
 // ---------------------------------------------------------------------------
-const TAB_OF = { confirm: "home", learn: "home", custom: "home", product: "admin" };
+const TAB_OF = { confirm: "home", learn: "home", custom: "home", product: "admin", doc: "log" };
 const TAB_INDEX = { home: 0, log: 1, admin: 2, settings: 3 };
 
 /** Van-e mentetlen munka az aktuális nézetben? (U5) */
@@ -133,13 +133,14 @@ function isDirty() {
   const c = state.confirm;
   if (state.view === "confirm" && c && !c.done) return c.edited || !!c.nameOverride || ($("#cExpiry").value || "") !== (c.expiry0 || "");
   if (state.view === "settings") return state.dirty.settings;
+  if (state.view === "doc") return state.dirty.doc;
   if (state.view === "product" || state.view === "learn") return state.dirty.form;
   return false;
 }
 function show(view) {
   if (state.view !== view && isDirty()) {
     ask({ title: "Elveted a változtatásokat?", text: "Mentetlen módosítás van ezen a képernyőn.", buttons: ["Maradok", "Elvetem"], kind: "err", danger: 1, cancel: 0 })
-      .then((i) => { if (i === 1) { state.dirty.settings = state.dirty.form = false; go(view); } });
+      .then((i) => { if (i === 1) { state.dirty.settings = state.dirty.form = state.dirty.doc = false; go(view); } });
     return;
   }
   go(view);
@@ -716,9 +717,10 @@ async function loadLog() {
       <span class="meta">${fmtFull(c.printed_at)} · ${c.quantity} db</span></span></div>`).join("");
     const docs = await api("/api/documents");
     $("#docFiles").innerHTML = docs.files.slice(0, 8).map((f) =>
-      `<button type="button" class="row" data-file="${esc(f.name)}">
-        <span class="grow"><b>${esc(f.name)}</b><span class="meta">Utoljára módosítva: ${esc(f.modified.replace("T", " "))}</span></span>
-        <svg class="ico"><use href="#i-down"/></svg></button>`).join("");
+      `<button type="button" class="row" ${f.name.endsWith(".docx") ? `data-word="log" data-name="${esc(f.name)}"` : `data-file="${esc(f.name)}"`}>
+        <span class="grow"><b>${esc(f.name)}</b><span class="meta">${f.name.endsWith(".docx") ? "Megnyitás és szerkesztés · " : ""}Utoljára módosítva: ${esc(f.modified.replace("T", " "))}</span></span>
+        <svg class="ico"><use href="${f.name.endsWith(".docx") ? "#i-log" : "#i-down"}"/></svg></button>`).join("");
+    loadPapers();
   } catch (e) { toast(e?.message || String(e), "err"); }
 }
 function updateExportLinks() {
@@ -749,9 +751,103 @@ for (const id of ["#dlDocx", "#dlXlsx"]) {
   $(id).addEventListener("click", (e) => { e.preventDefault(); downloadFile($(id).href); });
 }
 $("#docFiles").addEventListener("click", (e) => {
+  const w = e.target.closest("[data-word]");
+  if (w) { openWord(w.dataset.word, w.dataset.name); return; }
   const b = e.target.closest("[data-file]");
   if (b) downloadFile(`/api/documents/file/${encodeURIComponent(b.dataset.file)}`, b.dataset.file);
 });
+// ---------------------------------------------------------------------------
+// Word papírok: feltöltés, megnyitás, szerkesztés a böngészőben
+// ---------------------------------------------------------------------------
+let wordDoc = null;   // { kind, name, rev, blocks }
+async function loadPapers() {
+  try {
+    const list = await withPin(() => api("/api/word/papers"), "A Word papírokhoz PIN kell.");
+    $("#paperList").innerHTML = list.length ? list.map((f) =>
+      `<button type="button" class="row" data-word="paper" data-name="${esc(f.name)}"><span class="grow"><b>${esc(f.name)}</b>
+        <span class="meta">Utoljára módosítva: ${esc(f.modified.replace("T", " "))}</span></span><svg class="ico"><use href="#i-log"/></svg></button>`).join("")
+      : `<div class="empty">Még nincs feltöltött papír.</div>`;
+  } catch (e) { if (e.name !== "NotFoundError") $("#paperList").innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+$("#paperList").addEventListener("click", (e) => {
+  const w = e.target.closest("[data-word]");
+  if (w) openWord(w.dataset.word, w.dataset.name);
+});
+$("#paperFile").addEventListener("change", async (e) => {
+  const f = e.target.files[0]; e.target.value = "";
+  if (!f) return;
+  try {
+    const fd = new FormData(); fd.append("file", f);
+    const r = await withPin(() => api("/api/word/papers", { method: "POST", body: fd }), "A feltöltéshez PIN kell.");
+    toast("Feltöltve"); await loadPapers(); openWord("paper", r.name);
+  } catch (err) { if (err.name !== "NotFoundError") toast(err.message, "err"); }
+});
+async function openWord(kind, name) {
+  try {
+    const d = await withPin(() => api(`/api/word/${kind}/${encodeURIComponent(name)}`), "A dokumentum megnyitásához PIN kell.");
+    wordDoc = { kind, name: d.name, rev: d.rev, blocks: d.blocks };
+    renderWord(); state.dirty.doc = false; $("#docSave").disabled = true;
+    $("#docDel").classList.toggle("hidden", kind !== "paper");
+    show("doc");
+  } catch (err) { if (err.name !== "NotFoundError") toast(err.message, "err"); }
+}
+function editable(text, cls = "") {
+  return `<div class="${cls}" contenteditable="${CE_MODE}" spellcheck="false" role="textbox" aria-multiline="true">${esc(text)}</div>`;
+}
+const CE_MODE = (() => { try { const d = document.createElement("div"); d.contentEditable = "plaintext-only"; return d.contentEditable === "plaintext-only" ? "plaintext-only" : "true"; } catch { return "true"; } })();
+function renderWord() {
+  $("#docTitle").textContent = wordDoc.name;
+  $("#docBody").innerHTML = wordDoc.blocks.map((b, bi) => {
+    if (b.t === "p") return `<div data-b="${bi}" class="dp-p">${editable(b.text, b.heading ? "dp-h" : "")}</div>`;
+    return `<table data-b="${bi}"><tbody>${b.rows.map((r, ri) =>
+      `<tr data-src="${r.src ?? ""}" ${ri === 0 ? 'class="first"' : ""}>${r.cells.map((c) =>
+        `<td contenteditable="${CE_MODE}" spellcheck="false">${esc(c)}</td>`).join("")}<td class="dp-act"><button type="button" data-delrow aria-label="Sor törlése">×</button></td></tr>`).join("")}</tbody></table>
+      <button type="button" class="btn btn-quiet btn-sm dp-add" data-addrow="${bi}">+ Új sor</button>`;
+  }).join("");
+}
+function readWord() {
+  return wordDoc.blocks.map((b, bi) => {
+    if (b.t === "p") return { t: "p", text: $(`[data-b="${bi}"] [contenteditable]`, $("#docBody")).innerText.replace(/\n+$/, "").replace(/\n/g, " ") };
+    return { t: "table", rows: [...$$(`table[data-b="${bi}"] tr`, $("#docBody"))].map((tr) => ({
+      src: tr.dataset.src === "" ? null : Number(tr.dataset.src),
+      cells: [...tr.querySelectorAll("td[contenteditable]")].map((td) => td.innerText.replace(/\n+$/, "")) })) };
+  });
+}
+$("#docBody").addEventListener("input", () => { state.dirty.doc = true; $("#docSave").disabled = false; });
+$("#docBody").addEventListener("click", (e) => {
+  const del = e.target.closest("[data-delrow]");
+  const add = e.target.closest("[data-addrow]");
+  if (!del && !add) return;
+  wordDoc.blocks = readWord();                      // a már beírt szöveg nem veszhet el az újrarajzoláskor
+  if (del) {
+    const tr = del.closest("tr"), bi = Number(tr.closest("table").dataset.b), ri = [...tr.parentNode.children].indexOf(tr);
+    if (wordDoc.blocks[bi].rows.length <= 1) { toast("Legalább egy sor maradjon.", "err"); return; }
+    wordDoc.blocks[bi].rows.splice(ri, 1);
+  } else {
+    const bi = Number(add.dataset.addrow), rows = wordDoc.blocks[bi].rows;
+    rows.push({ src: null, cells: rows[rows.length - 1].cells.map(() => "") });
+  }
+  renderWord(); state.dirty.doc = true; $("#docSave").disabled = false;
+});
+$("#docSave").addEventListener("click", async () => {
+  const btn = $("#docSave"); btn.disabled = true;
+  try {
+    const d = await withPin(() => api(`/api/word/${wordDoc.kind}/${encodeURIComponent(wordDoc.name)}`,
+      { method: "PUT", body: { rev: wordDoc.rev, blocks: readWord() } }), "A mentéshez PIN kell.");
+    wordDoc.rev = d.rev; wordDoc.blocks = d.blocks; renderWord(); state.dirty.doc = false;
+    toast("Elmentve (az előző változat a backup mappában)");
+  } catch (err) { btn.disabled = false; if (err.name !== "NotFoundError") toast(err.message, "err"); }
+});
+$("#docBack").addEventListener("click", () => show("log"));
+$("#docDl").addEventListener("click", () => downloadFile(wordDoc.kind === "log"
+  ? `/api/documents/file/${encodeURIComponent(wordDoc.name)}` : `/api/word/paper-file/${encodeURIComponent(wordDoc.name)}`, wordDoc.name));
+$("#docDel").addEventListener("click", async () => {
+  if ((await ask({ title: "Papír törlése", text: `${wordDoc.name} a backup mappába kerül.`, buttons: ["Mégse", "Törlés"], kind: "err", danger: 1, cancel: 0 })) !== 1) return;
+  try { await api(`/api/word/paper/${encodeURIComponent(wordDoc.name)}`, { method: "DELETE" }); state.dirty.doc = false; toast("Törölve"); show("log"); }
+  catch (err) { toast(err.message, "err"); }
+});
+window.addEventListener("beforeunload", (e) => { if (state.view === "doc" && state.dirty.doc) e.preventDefault(); });
+
 $("#todayList").addEventListener("click", async (e) => {
   const w = e.target.closest("[data-waste]");
   if (w) {

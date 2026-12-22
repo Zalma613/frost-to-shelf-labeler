@@ -897,3 +897,65 @@ def test_month_summary(client):
     assert r["products"][0]["name"] == "Összesítő A" and r["products"][0]["events"] == 2
     assert client.get("/api/summary", params={"month": "2020-01"}).json()["events"] == 0
     assert client.get("/api/summary", params={"month": "x"}).status_code == 422
+
+
+# ---------------------------------------------------------------- Word szerkesztés a webappban
+
+def _paper_bytes(tmp_path):
+    d = Document()
+    d.add_heading("FELENGEDÉSI NAPLÓ", 1)
+    d.add_paragraph("2026 december")
+    t = d.add_table(rows=3, cols=2)
+    for i, r in enumerate(t.rows):
+        r.cells[0].text, r.cells[1].text = f"a{i}", f"b{i}"
+    f = tmp_path / "paper.docx"
+    d.save(f)
+    return f.read_bytes()
+
+
+def test_word_upload_edit_roundtrip(client, tmp_path):
+    up = client.post("/api/word/papers", files={"file": ("Felengedési napló.docx", _paper_bytes(tmp_path))})
+    assert up.status_code == 201
+    name = up.json()["name"]
+    assert name == "Felengedési_napló.docx"
+    assert client.get("/api/word/papers").json()[0]["name"] == name
+    doc = client.get(f"/api/word/paper/{name}").json()
+    assert [b["t"] for b in doc["blocks"]] == ["p", "p", "table"]
+    assert doc["blocks"][0]["heading"] is True
+    blocks = doc["blocks"]
+    blocks[1]["text"] = "2027 január"
+    rows = blocks[2]["rows"]
+    rows[1]["cells"][1] = "ÚJ"
+    rows.pop(0)                                            # törölt sor
+    rows.append({"src": None, "cells": ["x", "y"]})        # új sor
+    r = client.put(f"/api/word/paper/{name}", json={"rev": doc["rev"], "blocks": blocks})
+    assert r.status_code == 200, r.text
+    got = client.get(f"/api/word/paper/{name}").json()["blocks"]
+    assert got[1]["text"] == "2027 január"
+    assert [r["cells"] for r in got[2]["rows"]] == [["a1", "ÚJ"], ["a2", "b2"], ["x", "y"]]
+    assert got[0]["text"] == "FELENGEDÉSI NAPLÓ" and got[0]["heading"] is True       # formázás megmaradt
+    # elavult változat: ütközés, biztonsági mentés készült
+    assert client.put(f"/api/word/paper/{name}", json={"rev": doc["rev"], "blocks": blocks}).status_code == 409
+    assert list((tmp_path / "output" / "backup").glob("*_szerkesztes.docx"))
+
+
+def test_word_edit_rejects_bad_input(client, tmp_path):
+    assert client.post("/api/word/papers", files={"file": ("x.docx", b"nem docx")}).status_code == 400
+    assert client.post("/api/word/papers", files={"file": ("x.txt", b"a")}).status_code == 400
+    assert client.get("/api/word/paper/..%2Fconfig.docx").status_code in (400, 404)
+    assert client.get("/api/word/log/nincs.docx").status_code == 404
+    name = client.post("/api/word/papers", files={"file": ("p.docx", _paper_bytes(tmp_path))}).json()["name"]
+    doc = client.get(f"/api/word/paper/{name}").json()
+    doc["blocks"][2]["rows"][0]["cells"].append("sok")
+    assert client.put(f"/api/word/paper/{name}", json={"rev": doc["rev"], "blocks": doc["blocks"]}).status_code == 400
+    assert client.put(f"/api/word/paper/{name}", json={"rev": doc["rev"], "blocks": doc["blocks"][:1]}).status_code == 400
+
+
+def test_word_edit_monthly_log_and_delete(client, tmp_path):
+    p = documents.ensure_month_file("haccp_sablon", "docx", 2026, 12, documents.load_config())
+    doc = client.get(f"/api/word/log/{p.name}").json()
+    assert any(b["t"] == "table" for b in doc["blocks"])
+    assert client.put(f"/api/word/log/{p.name}", json={"rev": doc["rev"], "blocks": doc["blocks"]}).status_code == 200
+    name = client.post("/api/word/papers", files={"file": ("p.docx", _paper_bytes(tmp_path))}).json()["name"]
+    assert client.delete(f"/api/word/paper/{name}").status_code == 200
+    assert client.get("/api/word/papers").json() == []

@@ -625,3 +625,16 @@ main { padding-top: 6px; padding-bottom: 24px; }
   .rows > *, .chips > *, .hero-num, .tab.active .ico, .scan-hero::after, .card.leaving { animation: none !important; }
   .card, .chip, .card-actions { transition: none !important; }
 }
+
+/* ---------- Word szerkesztő ---------- */
+.docpage { background: #fff; color: #16191d; border-radius: var(--r-md); padding: 16px; overflow-x: auto; display: flex; flex-direction: column; gap: 6px; }
+.docpage [contenteditable] { outline: none; min-height: 1.4em; border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.docpage [contenteditable]:focus { box-shadow: 0 0 0 2px var(--ring); background: #f1f8fb; }
+.docpage .dp-h { font: 700 1.15rem var(--font-display); }
+.docpage table { border-collapse: collapse; width: 100%; font-size: .9rem; }
+.docpage td, .docpage th { border: 1px solid #b9c2cb; padding: 6px 8px; vertical-align: top; min-width: 70px; }
+.docpage tr.first td:not(.dp-act) { font-weight: 650; background: #eef2f5; }
+.docpage td.dp-act { min-width: 0; width: 1%; padding: 2px; border: 0; background: none; white-space: nowrap; }
+.dp-act button { border: 0; background: none; color: #5a636d; font-size: 1.1rem; min-width: 36px; min-height: 36px; cursor: pointer; }
+.dp-add { align-self: flex-start; }
+.docbar { position: sticky; bottom: 78px; padding: 10px 0; }
