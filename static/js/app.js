@@ -1098,6 +1098,30 @@ function templateFromToggles(v) {
   if (fog.length && lines.length + thaw.length + best.length + 2 > 4) fog = ["Fog: {fog}"];
   return [...lines, ...fog, ...thaw, ...best].join("\n");
 }
+const PRESET_KEYS = ["label_show_code", "label_show_name", "label_show_fog", "label_show_thaw", "label_show_factory", "label_show_logo"];
+// sorrend: kód, név, fogyasztható, kiolvasztás, gyári lejárat, logó
+const PRESETS = [
+  ["Alap: kód, név, fogyasztható", "111000"],
+  ["Csak név és fogyasztható", "011000"],
+  ["Csak kód és fogyasztható", "101000"],
+  ["Részletes: + kiolvasztás, gyári lejárat", "111110"],
+  ["Logóval: logó, kód, név, fogyasztható", "111001"],
+  ["Csak logó és fogyasztható", "001001"],
+];
+function fillPresets() {
+  $("#presetSel").innerHTML = PRESETS.map(([n], i) => `<option value="${i}">${esc(n)}</option>`).join("") + `<option value="custom">Egyéni (kapcsolók szerint)</option>`;
+}
+function syncPresetSelect() {
+  const f = $("#settingsForm"), bits = PRESET_KEYS.map((k) => (f.elements[k].checked ? "1" : "0")).join("");
+  const i = PRESETS.findIndex(([, b]) => b === bits);
+  $("#presetSel").value = i < 0 ? "custom" : String(i);
+}
+$("#presetSel").addEventListener("change", (e) => {
+  if (e.target.value === "custom") return;
+  const f = $("#settingsForm"), bits = PRESETS[Number(e.target.value)][1];
+  PRESET_KEYS.forEach((k, i) => { f.elements[k].checked = bits[i] === "1"; });
+  state.dirty.settings = true; drawSettingsPreview();
+});
 function sampleLines(tpl, v = {}) {
   const t = (tpl || "").trim() || templateFromToggles(v) || "#{kod} {nev}";
   return t.replaceAll("|", "\n").replace(/\{(\w+)\}/g, (m, k) => SAMPLE_FIELDS[k] ?? m)
@@ -1107,6 +1131,7 @@ function drawSettingsPreview() {
   const v = settingsFromForm();
   renderLabel($("#sCanvas"), sampleLines(v.label_template, v), { ...state.settings, ...v });
   const f = $("#settingsForm");
+  if (document.activeElement !== $("#presetSel")) syncPresetSelect();
   $("#logoPrev").src = logoSrc(v);
   $("[data-logo]", f).classList.toggle("hidden", v.label_show_logo !== "1");
 }
@@ -1176,6 +1201,7 @@ async function loadHomeQr() {
     $("#homeQr").classList.remove("hidden");
   } catch { /* nincs QR, a Beállítások fülön is elérhető */ }
 }
+fillPresets();
 async function fillSettingsForm() {
   loadConnectQr();
   const f = $("#settingsForm"), s = state.settings;
