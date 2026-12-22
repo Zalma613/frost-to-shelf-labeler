@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import calendar
 import re
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time as dtime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 TZ = ZoneInfo("Europe/Budapest")
@@ -39,6 +39,28 @@ def compute_times(product: dict, removed_at: datetime) -> tuple[datetime, dateti
         ),
     )
     return thawed_at, consume_until
+
+
+def factory_limit(expiry: date) -> datetime:
+    """A gyári lejárat napjának vége (23:59, helyi idő): eddig fogyasztható a termék."""
+    return datetime.combine(expiry, dtime(23, 59), TZ)
+
+
+def apply_factory_expiry(consume: datetime, thawed: datetime, expiry: date | None,
+                         today: date | None = None) -> tuple[datetime, bool]:
+    """A gyári lejárat korlátozza a fogyaszthatóságot. Visszaadja: (consume_until, capped_by_factory).
+    ValueError, ha a termék már lejárt, vagy a kiolvadás előtt lejár."""
+    if not expiry:
+        return consume, False
+    today = today or now().date()
+    if expiry < today:
+        raise ValueError(f"A termék gyári lejárata már elmúlt ({expiry.strftime(DATE_FMT)}). Nem olvasztható ki.")
+    limit = factory_limit(expiry)
+    if limit < thawed:
+        raise ValueError("A termék a kiolvadás előtt lejár.")
+    if limit < consume:
+        return limit, True
+    return consume, False
 
 
 ROUNDING_MODES = ("safe", "minute")

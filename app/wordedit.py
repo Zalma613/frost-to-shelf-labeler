@@ -20,6 +20,7 @@ from docx.table import Table, _Cell
 from docx.text.paragraph import Paragraph
 
 from . import documents
+from .db import get_conn
 
 MAX_BYTES = 10 * 1024 * 1024
 MAX_TEXT = 5000
@@ -157,7 +158,7 @@ def load(path: Path) -> dict:
     return {"name": path.name, "rev": revision(path), "blocks": to_blocks(doc)}
 
 
-def save(path: Path, rev: str, blocks: list[dict], backup_dir: Path) -> dict:
+def save(path: Path, rev: str, blocks: list[dict], backup_dir: Path, kind: str | None = None) -> dict:
     with documents._lock:
         if revision(path) != rev:
             raise Conflict("A fájl közben megváltozott (új kiolvasztás került bele). Nyisd meg újra.")
@@ -173,4 +174,9 @@ def save(path: Path, rev: str, blocks: list[dict], backup_dir: Path) -> dict:
             os.replace(tmp, path)
         finally:
             tmp.unlink(missing_ok=True)
+        if kind == "log":                                  # a havi napló kézzel szerkesztett: az automatikus újraépítés nem írhatja felül
+            with get_conn() as conn:
+                conn.execute("INSERT INTO doc_edits(name, edited_at) VALUES (?, ?) "
+                             "ON CONFLICT(name) DO UPDATE SET edited_at = excluded.edited_at",
+                             (path.name, datetime.now().isoformat(timespec="seconds")))
         return load(path)

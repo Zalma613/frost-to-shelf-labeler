@@ -71,6 +71,20 @@ CREATE TABLE IF NOT EXISTS custom_prints (
 );
 CREATE INDEX IF NOT EXISTS idx_custom_printed ON custom_prints(printed_at);
 
+CREATE TABLE IF NOT EXISTS log_events (
+    id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    log_id INTEGER NOT NULL,
+    event  TEXT NOT NULL,
+    at     TEXT NOT NULL,
+    detail TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_log_events_log ON log_events(log_id);
+
+CREATE TABLE IF NOT EXISTS doc_edits (
+    name      TEXT PRIMARY KEY,
+    edited_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT
@@ -155,10 +169,16 @@ LOG_COLUMNS = {
     "doc_pending": "INTEGER NOT NULL DEFAULT 0",       # a Word/Excel írás nem sikerült: pótolandó
     "doc_pending_fmts": "TEXT",
     "waste_qty": "INTEGER",                                # selejt db (papír napló), utólag adható meg
+    "capped_by_factory": "INTEGER NOT NULL DEFAULT 0",     # 1: a gyári lejárat rövidítette le a fogyaszthatóságot
+    "voided_at": "TEXT",                                   # érvénytelenítés (visszavonás) ideje
+    "void_reason": "TEXT",
+    "undo_token_hash": "TEXT",                             # a rögzítő kliens visszavonási tokenjének hash-e
+    "log_prefix_snapshot": "TEXT",                         # a termék betűjele a mentés pillanatában
+    "log_group_snapshot": "TEXT",                          # a termék napló-csoportja a mentés pillanatában
 }
 
 PRODUCT_COLUMNS = {
-    "log_group": "TEXT",                                   # papír napló csoportja: wrap | kolbasz | kifli
+    "log_group": "TEXT",                                   # papír napló csoportja (szabad szöveg, pl. wrap, kolbasz, kifli)
     "log_prefix": "TEXT",                                  # sorszám betűjele a naplóban (K, S, XXL M, F …)
 }
 
@@ -221,5 +241,6 @@ def row_to_log(r: sqlite3.Row) -> dict:
     d = dict(r)
     d["product_name"] = d.pop("product_name_snapshot")
     d["category"] = d.pop("category_snapshot")
+    d.pop("undo_token_hash", None)                 # sosem kerül ki az API-ba
     d["label_lines"] = (d.get("label_text") or "").split("\n") if d.get("label_text") else []
     return d

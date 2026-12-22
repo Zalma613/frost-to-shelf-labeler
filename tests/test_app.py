@@ -780,8 +780,9 @@ def test_log_group_prefix_and_waste(client):
     pid = client.post("/api/products", json={"name": "Klasszikus teszt", "log_group": "kolbasz", "log_prefix": "K"}).json()["id"]
     p = [x for x in client.get("/api/products").json() if x["id"] == pid][0]
     assert p["log_group"] == "kolbasz" and p["log_prefix"] == "K"
-    assert client.post("/api/products", json={"name": "Rossz", "log_group": "x"}).status_code == 422
-    lid = client.post("/api/thaw", json={"product_id": pid}).json()["log"]["id"]
+    assert client.post("/api/products", json={"name": "Rossz", "log_group": "x" * 41}).status_code == 422
+    assert client.post("/api/products", json={"name": "Saját csoport", "log_group": "szendvics"}).status_code == 201
+    lid = client.post("/api/thaw", json={"product_id": pid, "quantity": 3}).json()["log"]["id"]
     assert client.post(f"/api/logs/{lid}/waste", json={"waste_qty": 2}).json()["waste_qty"] == 2
     assert client.post("/api/logs/99999/waste", json={"waste_qty": 1}).status_code == 404
     assert client.post(f"/api/logs/{lid}/waste", json={"waste_qty": -1}).status_code == 422
@@ -889,11 +890,11 @@ def test_month_summary(client):
     l1 = client.post("/api/thaw", json={"product_id": a, "quantity": 2}).json()["log"]
     client.post("/api/thaw", json={"product_id": a}).json()
     l3 = client.post("/api/thaw", json={"product_id": b}).json()["log"]
-    client.post(f"/api/logs/{l1['id']}/waste", json={"waste_qty": 3})
+    client.post(f"/api/logs/{l1['id']}/waste", json={"waste_qty": 2})
     client.post(f"/api/logs/{l3['id']}/close", json={"status": "discarded"})
     m = datetime.now().strftime("%Y-%m")
     r = client.get("/api/summary", params={"month": m}).json()
-    assert r["events"] == 3 and r["labels"] == 4 and r["waste"] == 3 and r["discarded"] == 1 and r["open"] == 2
+    assert r["events"] == 3 and r["labels"] == 4 and r["waste"] == 2 and r["discarded"] == 1 and r["open"] == 2
     assert r["products"][0]["name"] == "Összesítő A" and r["products"][0]["events"] == 2
     assert client.get("/api/summary", params={"month": "2020-01"}).json()["events"] == 0
     assert client.get("/api/summary", params={"month": "x"}).status_code == 422
@@ -966,27 +967,25 @@ def _wrap(client):
     return next(p for p in client.get("/api/products").json() if p["name"] == "Wrap")
 
 
-def test_undo_thaw_restores_seq_and_log(client):
+def test_undo_voids_and_keeps_sequence(client):
     pid = _wrap(client)["id"]
-    a = client.post("/api/thaw", json={"product_id": pid}).json()["log"]
-    b = client.post("/api/thaw", json={"product_id": pid}).json()["log"]
-    assert client.post(f"/api/logs/{b['id']}/undo").json()["ok"]
-    assert [l["id"] for l in client.get("/api/logs").json()] == [a["id"]]
+    a = client.post("/api/thaw", json={"product_id": pid}).json()
+    b = client.post("/api/thaw", json={"product_id": pid}).json()
+    r = client.post(f"/api/logs/{b['log']['id']}/undo", json={"token": b["undo_token"], "reason": "Teszt"})
+    assert r.status_code == 200 and r.json()["ok"]
+    assert [l["id"] for l in client.get("/api/logs").json()] == [a["log"]["id"]]
     again = client.post("/api/thaw", json={"product_id": pid}).json()["log"]
-    assert again["thaw_code"] == b["thaw_code"]          # a sorszám visszaállt
-    # a régebbit visszavonva a számláló nem csúszik el (közben újabb született)
-    client.post(f"/api/logs/{a['id']}/undo")
-    assert client.post("/api/thaw/preview", json={"product_id": pid}).json()["thaw_code"] == str(int(again["thaw_code"]) + 1)
-    assert client.post("/api/logs/99999/undo").status_code == 404
+    assert again["thaw_code"] == str(int(b["log"]["thaw_code"]) + 1)      # a sorszám nem áll vissza
+    assert client.post("/api/logs/99999/undo", json={"token": "x"}).status_code == 404
 
 
 def test_undo_too_old(client):
     pid = _wrap(client)["id"]
-    log = client.post("/api/thaw", json={"product_id": pid}).json()["log"]
+    t = client.post("/api/thaw", json={"product_id": pid}).json()
     old = (logic.now() - timedelta(minutes=30)).isoformat()
     with db.get_conn() as conn:
-        conn.execute("UPDATE thaw_logs SET created_at = ? WHERE id = ?", (old, log["id"]))
-    assert client.post(f"/api/logs/{log['id']}/undo").status_code == 409
+        conn.execute("UPDATE thaw_logs SET created_at = ? WHERE id = ?", (old, t["log"]["id"]))
+    assert client.post(f"/api/logs/{t['log']['id']}/undo", json={"token": t["undo_token"]}).status_code == 409
 
 
 def test_reopen_closed_log(client):
@@ -994,7 +993,7 @@ def test_reopen_closed_log(client):
     log = client.post("/api/thaw", json={"product_id": pid}).json()["log"]
     client.post(f"/api/logs/{log['id']}/close", json={"status": "discarded"})
     assert client.get("/api/logs/active").json() == []
-    assert client.post(f"/api/logs/{log['id']}/reopen").json()["status"] == "open"
+    assert client.post(f"/api/logs/{log['id']}/reopen").json()["status"] == "open"        # 10 percen belül PIN nélkül
     assert [l["id"] for l in client.get("/api/logs/active").json()] == [log["id"]]
 
 
