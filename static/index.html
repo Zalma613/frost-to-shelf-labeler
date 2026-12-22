@@ -129,9 +129,10 @@
         <span>Gyári lejárat <em id="cExpReq" class="req hidden">kötelező</em></span>
         <div class="exp-row"><input id="cExpiry" type="date" class="input">
           <button type="button" id="cExpScan" class="icon-btn" aria-label="Lejárat beolvasása"><svg class="ico"><use href="#i-scan"/></svg></button></div>
-        <div id="cExpSuggest" class="exp-suggest hidden"><span id="cExpSugText"></span>
+        <div id="cExpSuggest" class="exp-suggest hidden"><span id="cExpSugText"></span><span id="cExpCands" class="exp-cands hidden"></span>
           <button type="button" id="cExpYes" class="btn btn-go">Jó</button><button type="button" id="cExpNo" class="btn btn-ghost">Nem</button></div>
         <small id="cExpWarn" class="muted hidden">Ellenőrizd a gyári lejáratot.</small>
+        <small id="cCapped" class="capped-note hidden" role="status">A gyári lejárat miatt rövidebb.</small>
       </label>
     </div>
 
@@ -209,6 +210,7 @@
         <a id="dlDocx" class="btn btn-quiet" href="#"><svg class="ico"><use href="#i-down"/></svg>Word (.docx)</a>
         <a id="dlXlsx" class="btn btn-quiet" href="#"><svg class="ico"><use href="#i-down"/></svg>Excel (.xlsx)</a>
       </div>
+      <div id="docWarn" class="doc-warn hidden" role="alert"></div>
       <div id="docFiles" class="rows rows-compact"></div>
     </div>
 

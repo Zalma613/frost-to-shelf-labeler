@@ -1,5 +1,5 @@
 // Offline szövegfelismerés (helyben tárolt Tesseract.js) – a csomagolásra nyomtatott lejárat kiolvasásához.
-import { parseExpiry } from "./dateparse.js";
+import { analyzeExpiry } from "./dateparse.js";
 
 const BASE = "/static/vendor/tesseract";
 let workerP = null;
@@ -54,7 +54,7 @@ function prepare(src, sw, sh, crop, maxW = 1600) {
 export async function readExpiry(src, sw, sh, crop = null) {
   const w = await getWorker();
   const { data } = await w.recognize(prepare(src, sw, sh, crop));
-  return { date: parseExpiry(data.text), text: data.text };
+  return { ...analyzeExpiry(data.text), text: data.text };
 }
 
 export function preloadOcr() { getWorker().catch(() => {}); }

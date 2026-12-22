@@ -655,3 +655,14 @@ main { padding-top: 6px; padding-bottom: 24px; }
 @media (prefers-reduced-motion: reduce) { .undo-bar { transition: none; } .undo-bar.show .undo-timer { animation: none; display: none; } }
 .chip .chip-n { margin-left: 6px; opacity: .7; font-weight: 500; }
 .printer-pill[data-state="neutral"] .dot { background: var(--ink-3); }
+
+/* 5. javítási kör: gyári lejárat jelzés, jelöltek, eseménysor, kézi szerkesztés figyelmeztetés */
+.capped-note { display: block; margin-top: 6px; font-weight: 700; color: var(--due, #e0a030); }
+.exp-cands { display: flex; flex-wrap: wrap; gap: 6px; flex-basis: 100%; }
+.exp-cands .btn.on { outline: 2px solid var(--accent, #2f7fb5); }
+.exp-suggest:has(.exp-cands:not(.hidden)) { flex-wrap: wrap; }
+.events { flex-basis: 100%; margin-top: 8px; padding-top: 8px; border-top: 1px dashed color-mix(in srgb, currentColor 25%, transparent); font-size: .9rem; }
+.events .ev { padding: 2px 0; }
+.row[data-log] { flex-wrap: wrap; cursor: pointer; }
+.doc-warn { margin: 8px 0; padding: 10px 12px; border-radius: 12px; font-weight: 600; background: color-mix(in srgb, var(--danger, #c0392b) 18%, transparent); }
+.doc-warn p { margin: 0 0 4px; }
