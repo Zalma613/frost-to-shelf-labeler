@@ -60,6 +60,8 @@ Ezután a tablet Chrome böngészőjében nyisd meg a `https://localhost:8000` c
 ### HTTPS (alapértelmezett)
 A kamera és a Web Bluetooth telefonon csak HTTPS-en vagy `localhost` címen működik, ezért a `python run.py` **alapból HTTPS-en indul**, és az önaláírt tanúsítványt magától létrehozza a `certs/` mappában (a gép mostani IP-címeire). Ha a gép új IP-címet kap, a következő indításkor újragenerálja. Kézzel: `python make_cert.py`. Sima HTTP: `python run.py --http`; ha a szervert csak ezen a gépen használod (`--host 127.0.0.1`), HTTP az alap.
 
+**iPhone főképernyőre:** Safarival nyisd meg az app címét, koppints a Megosztás gombra (négyzet felfelé nyíllal), majd **Hozzáadás a Főképernyőhöz**. Így külön ikonról, címsor nélkül, teljes képernyőn indul. A kamera az iPhone-on csak megbízott HTTPS-tanúsítvánnyal működik a főképernyős módban is, lásd lent. A Bluetooth-nyomtatás iPhone-on nem érhető el Safariban (Bluefy kell hozzá).
+
 **Egyszeri lépés telefononként:** az első megnyitáskor a böngésző figyelmeztet (önaláírt tanúsítvány), koppints a **Speciális → Tovább a (cím) oldalra** gombra. A kamera és a Bluetooth ezután működik. Ha a figyelmeztetést véglegesen el akarod tüntetni, a Beállítások → „Megnyitás telefonon” alatt letöltheted a tanúsítványt (`/api/cert`), és telepítheted: Android: Beállítások → Biztonság → Titkosítás és hitelesítő adatok → Tanúsítvány telepítése → CA-tanúsítvány; iPhone: megnyitás után Beállítások → Letöltött profil → Telepítés, majd Beállítások → Általános → Névjegy → Tanúsítványbizalmi beállítások → bekapcsolás. Csak a nyilvános tanúsítvány tölthető le, a kulcs nem.
 
 ## Termékek a papír napló szerint

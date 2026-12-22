@@ -1,7 +1,10 @@
 {
   "name": "frost-to-shelf-labeler – Kiolvasztás",
   "short_name": "Kiolvasztás",
-  "start_url": "/static/index.html",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "orientation": "portrait",
   "display": "standalone",
   "background_color": "#0a1722",
   "theme_color": "#0a1722",
