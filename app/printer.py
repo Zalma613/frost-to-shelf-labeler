@@ -284,3 +284,25 @@ def list_serial_ports() -> list[dict]:
     except ImportError:
         return []
     return [{"device": p.device, "description": p.description} for p in list_ports.comports()]
+
+
+async def check_status(settings: dict) -> dict:
+    """{"state": "ok" | "off" | "na", "text": ...}. na = nincs szerveroldali nyomtató (A4 / kikapcsolva / böngészős Bluetooth)."""
+    mode = settings.get("print_mode")
+    if mode == "usb":
+        port = settings.get("serial_port", "")
+        if not port:
+            return {"state": "off", "text": "Nincs soros port beállítva"}
+        ports = {p["device"] for p in await asyncio.to_thread(list_serial_ports)}
+        return {"state": "ok", "text": "USB-nyomtató"} if port in ports else {"state": "off", "text": f"{port} nem csatlakozik"}
+    if mode == "ble_server":
+        if _print_lock.locked():
+            return {"state": "ok", "text": "Nyomtat…"}
+        try:
+            from bleak import BleakScanner
+            prefix = settings.get("ble_name", "B1") or "B1"
+            dev = await BleakScanner.find_device_by_filter(lambda d, ad: (d.name or "").startswith(prefix), timeout=3)
+        except Exception:  # noqa: BLE001 – nincs Bluetooth-adapter / bleak
+            return {"state": "off", "text": "Bluetooth nem elérhető"}
+        return {"state": "ok", "text": "B1 elérhető"} if dev else {"state": "off", "text": "B1 nem található"}
+    return {"state": "na", "text": ""}

@@ -78,6 +78,25 @@ function toast(msg, kind = "ok") {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove("show"), kind === "err" ? 6500 : 3200);
 }
+/** Néhány másodpercig látszó „Visszavonás” sáv. onUndo hibáját a hívó kezeli (toast). */
+let undoTimer = null, undoFn = null;
+const UNDO_MS = 8000;
+function hideUndo() { clearTimeout(undoTimer); undoFn = null; $("#undoBar").classList.remove("show"); }
+function undoToast(msg, onUndo) {
+  const bar = $("#undoBar");
+  $(".undo-text", bar).textContent = msg;
+  bar.style.setProperty("--undo-ms", `${UNDO_MS}ms`);
+  bar.classList.remove("show"); void bar.offsetWidth; bar.classList.add("show");
+  undoFn = onUndo;
+  clearTimeout(undoTimer);
+  undoTimer = setTimeout(hideUndo, UNDO_MS);
+}
+$("#undoBar .undo-btn").addEventListener("click", async () => {
+  const fn = undoFn; hideUndo();
+  if (!fn) return;
+  try { await fn(); } catch (e) { toast(e?.message || String(e), "err"); }
+});
+
 function shake(el) {
   el.classList.remove("shake"); void el.offsetWidth; el.classList.add("shake");
   if (el.matches?.(".input")) { el.classList.add("invalid"); el.addEventListener("input", () => el.classList.remove("invalid"), { once: true }); }
@@ -189,12 +208,31 @@ function updatePrinterBtn(just = false) {
     label = printer.busy ? "Nyomtat…" : printer.connected ? "B1 csatlakozva" : "Csatlakoztatás";
   } else {
     label = { usb: "USB-nyomtató", ble_server: "Szerver Bluetooth", bluetooth: "Szerver Bluetooth", a4: "A4 lap", none: "Nyomtatás kikapcsolva" }[mode] || label;
+    const ps = state.printerStatus;      // szerveroldali nyomtatás: a szerver jelzi, ha nem elérhető
+    if (ps && ps.mode === mode && ps.state !== "na") { st = ps.state; label = ps.state === "off" ? `Nyomtató: ${ps.text || "nincs kapcsolat"}` : label; }
   }
   b.dataset.state = st;
   b.classList.toggle("just", just);
   $(".label", b).textContent = label;
 }
 printer.addEventListener("change", () => updatePrinterBtn(printer.connected));
+
+/** Szerveroldali nyomtató (USB / szerver Bluetooth) elérhetősége: a nyomtatás előtt látszik a fejlécben. */
+let statusBusy = false;
+async function refreshPrinterStatus() {
+  const mode = state.settings.print_mode;
+  if (statusBusy || browserBt() || !["usb", "ble_server", "bluetooth"].includes(mode)) { state.printerStatus = null; updatePrinterBtn(); return; }
+  statusBusy = true;
+  try {
+    const r = await api("/api/printer/status");
+    const was = state.printerStatus?.state;
+    state.printerStatus = { ...r, mode };
+    if (was === "off" && r.state === "ok") updatePrinterBtn(true);
+  } catch { /* a „Nincs kapcsolat” sáv már jelzi */ }
+  finally { statusBusy = false; updatePrinterBtn(); }
+}
+setInterval(() => { if (!document.hidden && ["home", "confirm"].includes(state.view)) refreshPrinterStatus(); }, 30000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshPrinterStatus(); });
 
 $("#printerBtn").addEventListener("click", async () => {
   if (!browserBt()) { toast("A nyomtatás módját a Beállítások fülön állíthatod.", "ok"); return; }
@@ -264,11 +302,29 @@ function setBtnProgress(btn, p, text) {
 // ---------------------------------------------------------------------------
 async function loadProducts() {
   state.products = await api("/api/products");
-  const quick = state.products.filter((p) => p.is_quick_button);
+  // kedvencek elöl: az elmúlt 30 nap kiolvasztásai szerint (azonos számnál az eredeti sorrend marad)
+  const quick = state.products.filter((p) => p.is_quick_button)
+    .map((p, i) => [p, i]).sort((a, b) => (b[0].use_count || 0) - (a[0].use_count || 0) || a[1] - b[1]).map((x) => x[0]);
+  loadRecent();
   $("#quickGrid").innerHTML = quick.length ? quick.map((p, i) =>
     `<button type="button" class="chip" data-pid="${p.id}" style="--i:${i}" title="${esc(p.name)}: ${p.thaw_hours ? `${p.thaw_hours} ó` : "azonnal"} → ${esc(shelfText(p))}">${esc(p.name)}</button>`
   ).join("") : `<div class="empty">Nincs gyorsgomb. A Termékek fülön kapcsolhatod be.</div>`;
 }
+/** „Mint legutóbb”: az elmúlt 2 nap kiolvasztásai (termék + darabszám); egy koppintás a megerősítő képernyőre visz. */
+async function loadRecent() {
+  try {
+    state.recent = await api("/api/logs/recent?days=2");
+  } catch { state.recent = []; }
+  $("#recentBox").classList.toggle("hidden", !state.recent.length);
+  $("#recentGrid").innerHTML = state.recent.map((r, i) =>
+    `<button type="button" class="chip" data-recent="${i}" style="--i:${i}" title="Legutóbb: ${fmtShort(r.last_at)}">${esc(r.product_name)}<span class="chip-n">× ${r.quantity}</span></button>`).join("");
+}
+$("#recentGrid").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-recent]");
+  const r = b && state.recent[Number(b.dataset.recent)];
+  const p = r && state.products.find((x) => x.id === r.product_id);
+  if (p) openConfirm(p, { qty: r.quantity }); else if (r) toast("Ez a termék már nem létezik.", "err");
+});
 $("#quickGrid").addEventListener("click", (e) => {
   const b = e.target.closest("[data-pid]");
   if (b) openConfirm(state.products.find((p) => p.id === Number(b.dataset.pid)));
@@ -518,6 +574,12 @@ $("#cSave").addEventListener("click", async () => {
     const fresh = state.products.find((p) => p.id === c.product.id) || c.product;
     await openConfirm(fresh, { barcode: c.barcode, factoryExpiry: expiry });
   } else show("home");
+  undoToast(`Rögzítve: ${label}`, async () => {
+    const r = await api(`/api/logs/${res.log.id}/undo`, { method: "POST" });
+    toast(r.documents?.errors?.length ? `Visszavonva. Napló: ${r.documents.errors.join(" ")}` : `${label} visszavonva`, r.documents?.errors?.length ? "err" : "ok");
+    await loadProducts(); loadToday();
+    if (state.view === "confirm" && state.confirm?.product.id === c.product.id) await openConfirm(state.products.find((p) => p.id === c.product.id) || c.product, { barcode: c.barcode, factoryExpiry: expiry, qty: c.qty });
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -856,7 +918,14 @@ $("#todayList").addEventListener("click", async (e) => {
       input: { type: "number", inputmode: "numeric", placeholder: "Hány darab?", value: String(l.waste_qty ?? ""), min: 0, max: 999 } });
     if (pick !== 0) return;
     const n = askValue === "" ? null : Math.max(0, Math.min(999, Math.floor(Number(askValue)) || 0));
-    try { await api(`/api/logs/${l.id}/waste`, { method: "POST", body: { waste_qty: n } }); toast(n ? `Selejt: ${n} db` : "Selejt törölve"); }
+    const prevWaste = l.waste_qty ?? null;
+    try {
+      await api(`/api/logs/${l.id}/waste`, { method: "POST", body: { waste_qty: n } });
+      undoToast(n ? `Selejt: ${n} db` : "Selejt törölve", async () => {
+        await api(`/api/logs/${l.id}/waste`, { method: "POST", body: { waste_qty: prevWaste } });
+        toast("Selejt visszavonva"); loadToday();
+      });
+    }
     catch (err) { toast(err.message, "err"); }
     loadToday(); return;
   }
@@ -873,7 +942,11 @@ $("#todayList").addEventListener("click", async (e) => {
     buttons: used ? ["Elfogyott", "Mégse"] : ["Mégse", "Kidobva"], kind: used ? "ok" : "err", danger: used ? null : 1, cancel: used ? 1 : 0 });
   if ((used && ok !== 0) || (!used && ok !== 1)) return;
   try {
-    await api(`/api/logs/${l.id}/close`, { method: "POST", body: { status: b.dataset.close } }); toast(used ? "Elfogyott" : "Kidobva");
+    await api(`/api/logs/${l.id}/close`, { method: "POST", body: { status: b.dataset.close } });
+    undoToast(`${used ? "Elfogyott" : "Kidobva"}: ${l.product_name} #${l.thaw_code}`, async () => {
+      await api(`/api/logs/${l.id}/reopen`, { method: "POST" });
+      toast("Visszavonva, újra a pulton"); loadToday();
+    });
     const card = b.closest(".card");
     if (card && !reduceMotion) { card.classList.add("leaving"); await new Promise((r) => setTimeout(r, 280)); }
   } catch (err) { toast(err.message, "err"); }
@@ -1025,22 +1098,36 @@ function drawSettingsPreview() {
 $("#scanDebug").checked = localStorage.getItem("scanDebug") === "1";
 $("#scanDebug").addEventListener("change", (e) => localStorage.setItem("scanDebug", e.target.checked ? "1" : "0"));
 $("#tplReset").addEventListener("click", () => { $("#settingsForm").elements.label_template.value = ""; drawSettingsPreview(); });
+async function drawQr(cv, text) {
+  const { default: qrcode } = await import("/static/vendor/qrcode.mjs");
+  const qr = qrcode(0, "M"); qr.addData(text); qr.make();
+  const n = qr.getModuleCount(), quiet = 4, scale = Math.floor(cv.width / (n + quiet * 2)), size = (n + quiet * 2) * scale;
+  const g = cv.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, cv.width, cv.height); g.fillStyle = "#000";
+  const off = Math.floor((cv.width - size) / 2) + quiet * scale;
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) g.fillRect(off + c * scale, off + r * scale, scale, scale);
+}
 async function loadConnectQr() {
   const cv = $("#qrCanvas"), txt = $("#qrUrl");
   try {
     const { urls } = await api("/api/connect-info");
     if (!urls.length) { cv.classList.add("hidden"); txt.textContent = "Nem sikerült megállapítani a gép hálózati címét."; return; }
-    const { default: qrcode } = await import("/static/vendor/qrcode.mjs");
-    const qr = qrcode(0, "M"); qr.addData(urls[0]); qr.make();
-    const n = qr.getModuleCount(), quiet = 4, scale = Math.floor(cv.width / (n + quiet * 2)), size = (n + quiet * 2) * scale;
-    const g = cv.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, cv.width, cv.height); g.fillStyle = "#000";
-    const off = Math.floor((cv.width - size) / 2) + quiet * scale;
-    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) g.fillRect(off + c * scale, off + r * scale, scale, scale);
+    await drawQr(cv, urls[0]);
     cv.classList.remove("hidden");
     txt.textContent = urls.join("  ·  ");
     $("#qrHttp").classList.toggle("hidden", urls[0].startsWith("https:"));
     $("#certLink").classList.toggle("hidden", !urls[0].startsWith("https:"));
   } catch { cv.classList.add("hidden"); txt.textContent = "A cím most nem érhető el."; }
+}
+/** A szerver gépén (laptop) a főképernyőn is látszik a QR-kód: a telefonnal beolvasva megnyílik az alkalmazás. */
+async function loadHomeQr() {
+  if (!isServerPc) return;
+  try {
+    const { urls } = await api("/api/connect-info");
+    if (!urls.length) return;
+    await drawQr($("#homeQrCanvas"), urls[0]);
+    $("#homeQrUrl").textContent = urls[0];
+    $("#homeQr").classList.remove("hidden");
+  } catch { /* nincs QR, a Beállítások fülön is elérhető */ }
 }
 async function fillSettingsForm() {
   loadConnectQr();
@@ -1098,7 +1185,7 @@ $("#settingsForm").addEventListener("submit", async (e) => {
     if (newPin) sessionStorage.setItem("adminPin", newPin);
     if (values.admin_pin_clear === "1") sessionStorage.removeItem("adminPin");
     state.dirty.settings = false;
-    updatePrinterBtn(); await loadProducts();
+    updatePrinterBtn(); refreshPrinterStatus(); await loadProducts();
     toast("Beállítások mentve");
   } catch (err) { toast(err.message, "err"); }
 });
@@ -1125,7 +1212,8 @@ setInterval(() => { if (state.view === "home" && !document.hidden) loadToday(); 
     checkVersion();
     await loadProducts();
   } catch (e) { toast(`Nincs kapcsolat a szerverrel: ${e.message}`, "err"); }
-  updatePrinterBtn();
+  updatePrinterBtn(); refreshPrinterStatus();
+  loadHomeQr();
   if (browserBt()) printer.reconnect().catch(() => {});
   show("home");
 })();

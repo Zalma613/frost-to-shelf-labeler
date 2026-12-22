@@ -638,3 +638,20 @@ main { padding-top: 6px; padding-bottom: 24px; }
 .dp-act button { border: 0; background: none; color: #5a636d; font-size: 1.1rem; min-width: 36px; min-height: 36px; cursor: pointer; }
 .dp-add { align-self: flex-start; }
 .docbar { position: sticky; bottom: 78px; padding: 10px 0; }
+
+/* ---------- visszavonás ---------- */
+.undo-bar {
+  position: fixed; left: 50%; bottom: calc(var(--nav-h) + 16px + env(safe-area-inset-bottom)); z-index: 61;
+  display: flex; align-items: center; gap: 14px; max-width: min(92vw, 560px); overflow: hidden;
+  padding: 10px 10px 12px 18px; border-radius: 16px; background: var(--ink); color: var(--paper); font-weight: 500;
+  transform: translate(-50%, 160%); opacity: 0; pointer-events: none; transition: transform .38s var(--ease), opacity .25s;
+}
+.undo-bar.show { transform: translate(-50%, 0); opacity: 1; pointer-events: auto; }
+.undo-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.undo-btn { min-height: 44px; padding: 0 16px; border-radius: 12px; border: 0; background: var(--paper); color: var(--ink); font: inherit; font-weight: 700; cursor: pointer; }
+.undo-timer { position: absolute; left: 0; bottom: 0; height: 3px; width: 100%; background: var(--go-press); transform-origin: left; }
+.undo-bar.show .undo-timer { animation: undoTick var(--undo-ms, 8s) linear forwards; }
+@keyframes undoTick { to { transform: scaleX(0); } }
+@media (prefers-reduced-motion: reduce) { .undo-bar { transition: none; } .undo-bar.show .undo-timer { animation: none; display: none; } }
+.chip .chip-n { margin-left: 6px; opacity: .7; font-weight: 500; }
+.printer-pill[data-state="neutral"] .dot { background: var(--ink-3); }

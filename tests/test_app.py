@@ -959,3 +959,64 @@ def test_word_edit_monthly_log_and_delete(client, tmp_path):
     name = client.post("/api/word/papers", files={"file": ("p.docx", _paper_bytes(tmp_path))}).json()["name"]
     assert client.delete(f"/api/word/paper/{name}").status_code == 200
     assert client.get("/api/word/papers").json() == []
+
+# ---------------------------------------------------------------- kényelmi funkciók
+
+def _wrap(client):
+    return next(p for p in client.get("/api/products").json() if p["name"] == "Wrap")
+
+
+def test_undo_thaw_restores_seq_and_log(client):
+    pid = _wrap(client)["id"]
+    a = client.post("/api/thaw", json={"product_id": pid}).json()["log"]
+    b = client.post("/api/thaw", json={"product_id": pid}).json()["log"]
+    assert client.post(f"/api/logs/{b['id']}/undo").json()["ok"]
+    assert [l["id"] for l in client.get("/api/logs").json()] == [a["id"]]
+    again = client.post("/api/thaw", json={"product_id": pid}).json()["log"]
+    assert again["thaw_code"] == b["thaw_code"]          # a sorszám visszaállt
+    # a régebbit visszavonva a számláló nem csúszik el (közben újabb született)
+    client.post(f"/api/logs/{a['id']}/undo")
+    assert client.post("/api/thaw/preview", json={"product_id": pid}).json()["thaw_code"] == str(int(again["thaw_code"]) + 1)
+    assert client.post("/api/logs/99999/undo").status_code == 404
+
+
+def test_undo_too_old(client):
+    pid = _wrap(client)["id"]
+    log = client.post("/api/thaw", json={"product_id": pid}).json()["log"]
+    old = (logic.now() - timedelta(minutes=30)).isoformat()
+    with db.get_conn() as conn:
+        conn.execute("UPDATE thaw_logs SET created_at = ? WHERE id = ?", (old, log["id"]))
+    assert client.post(f"/api/logs/{log['id']}/undo").status_code == 409
+
+
+def test_reopen_closed_log(client):
+    pid = _wrap(client)["id"]
+    log = client.post("/api/thaw", json={"product_id": pid}).json()["log"]
+    client.post(f"/api/logs/{log['id']}/close", json={"status": "discarded"})
+    assert client.get("/api/logs/active").json() == []
+    assert client.post(f"/api/logs/{log['id']}/reopen").json()["status"] == "open"
+    assert [l["id"] for l in client.get("/api/logs/active").json()] == [log["id"]]
+
+
+def test_recent_and_favorites(client):
+    prods = {p["name"]: p["id"] for p in client.get("/api/products").json()}
+    for _ in range(3):
+        client.post("/api/thaw", json={"product_id": prods["Wrap"], "quantity": 2})
+    client.post("/api/thaw", json={"product_id": prods["Hotdog kifli"]})
+    rec = client.get("/api/logs/recent?days=2").json()
+    assert [(r["product_name"], r["quantity"], r["count"]) for r in rec] == [("Hotdog kifli", 1, 1), ("Wrap", 2, 3)]
+    # 2 napnál régebbi nem szerepel
+    old = (logic.now() - timedelta(days=3)).isoformat()
+    with db.get_conn() as conn:
+        conn.execute("UPDATE thaw_logs SET removed_at = ? WHERE product_name_snapshot = 'Hotdog kifli'", (old,))
+    assert [r["product_name"] for r in client.get("/api/logs/recent?days=2").json()] == ["Wrap"]
+    uses = {p["name"]: p["use_count"] for p in client.get("/api/products").json()}
+    assert uses["Wrap"] == 3 and uses["Hotdog kifli"] == 1
+
+
+def test_printer_status_na_and_usb_missing(client):
+    assert client.get("/api/printer/status").json()["state"] in ("na", "ok", "off")
+    import asyncio
+    assert asyncio.run(printer.check_status({"print_mode": "a4"}))["state"] == "na"
+    r = asyncio.run(printer.check_status({"print_mode": "usb", "serial_port": "/dev/nincs-ilyen"}))
+    assert r["state"] == "off"
