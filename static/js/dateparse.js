@@ -31,6 +31,10 @@ export function findDates(text, today = new Date()) {
   while ((m = compact.exec(t))) add(+m[3], +m[2], +m[1]);
   const named = /(?<!\d)(\d{1,2})\s?[.\-/]?\s?([A-Za-z]{3,4})\.?\s?[.\-/]?\s?(20\d\d|\d\d)(?!\d)/g;
   while ((m = named.exec(t))) { const mo = MONTHS[m[2].toLowerCase()]; if (mo) add(+m[3], mo, +m[1]); }
+  if (!out.size) {   // pontozott nyomtatás: "FF/08.11.27" -> "1081127" (a pontok és az előtag elvész); csak ha másként nincs dátum
+    const bare = /(?<!\d)[1lI/]?(\d{2})(\d{2})(\d{2})(?!\d)/g;
+    while ((m = bare.exec(t))) add(+m[3], +m[2], +m[1]);
+  }
   return [...out].sort();
 }
 

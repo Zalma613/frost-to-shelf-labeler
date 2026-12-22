@@ -1020,3 +1020,12 @@ def test_printer_status_na_and_usb_missing(client):
     assert asyncio.run(printer.check_status({"print_mode": "a4"}))["state"] == "na"
     r = asyncio.run(printer.check_status({"print_mode": "usb", "serial_port": "/dev/nincs-ilyen"}))
     assert r["state"] == "off"
+
+
+def test_expiry_dotmatrix_dots_lost():
+    from datetime import date
+    from app import vision
+    t = date(2026, 12, 22)
+    assert vision.parse_expiry("LOT : K1012\n1081127\n59951971000436", t) == "2027-11-08"
+    assert vision.parse_expiry("FF/08.11.27", t) == "2027-11-08"
+    assert vision.parse_expiry("5995197000436\n12480733", t) is None

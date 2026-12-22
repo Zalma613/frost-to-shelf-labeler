@@ -7,7 +7,7 @@ const H5_URL = "/static/vendor/html5-qrcode.min.js";
 
 const stats = { fps: 0, frames: 0, tries: 0, regions: 0, sharp: 0, mean: 0, err: "", mode: "", dec: "", size: "", enc: 0, rtt: 0, kb: 0, srv: 0 };
 let paused = false, photoIn, msgEl, dbgEl;
-let overlay, video, stream, rafId, h5, resolveFn, torchBtn, titleEl, lastFrame = null;
+let overlay, video, stream, rafId, h5, resolveFn, torchBtn, titleEl, lastFrame = null, lastDate = null;
 
 function ensureOverlay() {
   if (overlay) return;
@@ -471,7 +471,7 @@ async function getStream() {
 // --- Szerveroldali olvasás: a telefon képet küld, a gép dekódol (gyorsabb és erősebb). Ha a szerver nem éri el, helyben olvasunk. ---
 let serverOk = null, serverRetry = 0;
 /** rect = [x, y, w, h] a forrásból (alapból az egész); outW = a feltöltött kép szélessége; fast = a szerver kevesebb változatot próbál. */
-async function serverScan(src, mode, { rect = null, outW = 1600, q = 0.85, fast = false } = {}) {
+async function serverScan(src, mode, { rect = null, outW = 1600, q = 0.85, fast = false, expiry = false } = {}) {
   if (serverOk === false && performance.now() < serverRetry) return null;
   const sw = src.videoWidth || src.width, sh = src.videoHeight || src.height;
   const [rx, ry, rw, rh] = rect || [0, 0, sw, sh];
@@ -484,7 +484,7 @@ async function serverScan(src, mode, { rect = null, outW = 1600, q = 0.85, fast 
     const url = c.toDataURL("image/jpeg", q);
     const t1 = performance.now();
     const r = await fetch("/api/scan", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ image: url, mode, fast }) });
+      body: JSON.stringify({ image: url, mode, fast, expiry }) });
     if (!r.ok) throw new Error(String(r.status));
     serverOk = true; stats.dec = "szerver";
     const j = await r.json();
@@ -553,7 +553,7 @@ async function startCamera(mode) {
   let best = 0, skipped = 0, dark = 0, lastStill = performance.now(), seen = null;
   const alive = () => !!resolveFn;
   let fpsT = performance.now(), fpsN = 0, round = 0, localTick = 0;
-  stats.mode = mode; stats.dec = mode === "code" ? "szerver" : "OCR";
+  lastDate = null; stats.mode = mode; stats.dec = mode === "code" ? "szerver" : "OCR";
   stats.frames = 0; stats.tries = 0; stats.err = "";
   const ready = () => !paused && video.readyState >= 2 && video.videoWidth;
 
@@ -567,9 +567,10 @@ async function startCamera(mode) {
         let opt;
         if (kind === "A") { const w = Math.min(W, 1280), h = Math.min(H, 720); opt = { rect: [(W - w) / 2, (H - h) / 2, w, h], outW: 1280, q: 0.7, fast: true }; }
         else if (kind === "B") opt = { rect: [0, H * 0.225, W, H * 0.55], outW: 960, q: 0.7, fast: true };
-        else opt = { outW: 1600, q: 0.8, fast: false };
+        else opt = { outW: 1600, q: 0.8, fast: false, expiry: true };   // az egész képen a lejáratot is keressük (a gyári dátum a vonalkód közelében van)
         inflight++; stats.frames++; fpsN++;
         serverScan(video, "code", opt).then((sr) => {
+          if (sr?.date) lastDate = sr.date;
           if (sr?.code && alive()) { lastFrame = snapshot(); finish(sr.code); }
         }).finally(() => { inflight--; });
       }
@@ -670,4 +671,6 @@ export async function scanExpiry() {
 }
 
 /** A legutóbbi sikeres vonalkód-olvasás képkockája (a lejárat háttérben történő kereséséhez). */
+/** A vonalkód olvasása közben véletlenül már megtalált lejárat ("YYYY-MM-DD") vagy null; egyszer adja vissza. */
+export function takeLastDate() { const d = lastDate; lastDate = null; return d; }
 export function takeLastFrame() { const f = lastFrame; lastFrame = null; return f; }

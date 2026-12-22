@@ -96,6 +96,10 @@ def find_dates(text: str, today: date | None = None) -> list[str]:
         mo = _MONTHS.get(m[2].lower())
         if mo:
             add(int(m[3]), mo, int(m[1]))
+    if not out:
+        # Pontozott nyomtatás: a pontok és az "FF/" előtag gyakran elvész ("FF/08.11.27" -> "1081127"). Csak akkor, ha másként nincs dátum.
+        for m in re.finditer(r"(?<!\d)[1lI/]?(\d{2})(\d{2})(\d{2})(?!\d)", t):
+            add(int(m[3]), int(m[2]), int(m[1]))
     return sorted(out)
 
 
@@ -109,7 +113,19 @@ _ocr_lock = threading.Lock()
 
 
 def read_expiry(img: Image.Image) -> dict:
-    """{"date": "YYYY-MM-DD" | None, "text": …} – a kép összes szövegéből a legkésőbbi érvényes dátum."""
+    """{"date": "YYYY-MM-DD" | None, "text": …} – a kép összes szövegéből a legkésőbbi érvényes dátum.
+    Ha az álló (elforgatott) nyomtatás miatt nincs találat, 90°-kal és 270°-kal elforgatva is megpróbálja."""
+    r = _read_expiry(img)
+    for angle in (90, 270):
+        if r["date"]:
+            break
+        r2 = _read_expiry(img.rotate(angle, expand=True))
+        if r2["date"]:
+            r = r2
+    return r
+
+
+def _read_expiry(img: Image.Image) -> dict:
     global _ocr
     try:
         from rapidocr_onnxruntime import RapidOCR
