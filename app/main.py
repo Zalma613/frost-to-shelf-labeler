@@ -234,7 +234,11 @@ PUBLIC_SETTING_KEYS = {
     "label_width_mm", "label_height_mm", "print_mode", "a4_cols", "a4_rows", "a4_next", "serial_port", "ble_name", "print_density",
     "label_rotate_180", "label_pad_to_head", "allow_learning_without_pin",
     "seq_reset", "time_rounding", "label_template", "ask_qty_on_scan",
+    "label_show_code", "label_show_name", "label_show_fog", "label_show_thaw", "label_show_factory",
+    "label_show_logo", "label_logo",
 }
+LABEL_TOGGLES = ("label_show_code", "label_show_name", "label_show_fog", "label_show_thaw", "label_show_factory", "label_show_logo")
+MAX_LOGO_CHARS = 150_000
 
 
 # ---------------------------------------------------------------------------
@@ -340,7 +344,7 @@ def _timed(conn, p: dict):
 
 
 def _template_for(conn, p: dict) -> str:
-    return p.get("custom_label_text") or get_settings(conn).get("label_template") or logic.DEFAULT_LABEL_TEMPLATE
+    return p.get("custom_label_text") or logic.settings_template(get_settings(conn))
 
 
 def _preview(conn, p: dict) -> dict:
@@ -865,7 +869,16 @@ def write_settings(data: SettingsIn, request: Request, x_admin_pin: Optional[str
         raise HTTPException(400, "A matricasablon legfeljebb 300 karakter lehet.")
     if "print_mode" in vals and vals["print_mode"] not in ("bluetooth", "usb", "ble_server", "a4", "none"):
         raise HTTPException(400, "Érvénytelen nyomtatási mód.")
-    for k in ("label_rotate_180", "label_pad_to_head", "allow_learning_without_pin", "ask_qty_on_scan"):
+    logo = vals.get("label_logo")
+    if logo and not (logo.startswith("data:image/png;base64,") and len(logo) <= MAX_LOGO_CHARS
+                     and re.fullmatch(r"[A-Za-z0-9+/=]+", logo[22:])):
+        raise HTTPException(400, "A logó legyen kisebb PNG kép (legfeljebb ~100 KB).")
+    if any(k in vals for k in LABEL_TOGGLES[:5]):
+        merged = {**s0, **vals}
+        if not (vals.get("label_template") or merged.get("label_template") or "").strip() and \
+                not any(merged.get(k, d) == "1" for k, d in zip(LABEL_TOGGLES[:5], "11100")):
+            raise HTTPException(400, "A matricán legalább egy szövegnek szerepelnie kell.")
+    for k in ("label_rotate_180", "label_pad_to_head", "allow_learning_without_pin", "ask_qty_on_scan", *LABEL_TOGGLES):
         if k in vals and vals[k] not in ("0", "1"):
             raise HTTPException(400, f"Érvénytelen érték: {k}.")
     with get_conn() as conn:

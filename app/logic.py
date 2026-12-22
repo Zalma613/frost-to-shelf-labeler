@@ -313,6 +313,27 @@ def looks_like_date(text: str) -> bool:
 DEFAULT_LABEL_TEMPLATE = "#{kod} {nev}\nFogyasztható / Consume by\n{fog}"
 
 
+def template_from_toggles(s: dict) -> str:
+    """A Beállítások kapcsolóiból (kód, név, kiolvasztás, fogyasztható, gyári lejárat) összerakott sablon."""
+    on = lambda k, d: (s.get(k) if s.get(k) not in (None, "") else d) == "1"
+    first = " ".join(x for x, f in (("#{kod}", on("label_show_code", "1")), ("{nev}", on("label_show_name", "1"))) if f)
+    lines = [first] if first else []
+    thaw = ["Kiolv: {kiolv}"] if on("label_show_thaw", "0") else []
+    best = ["Gyári: {gyari}"] if on("label_show_factory", "0") else []
+    if on("label_show_fog", "1"):
+        fog = ["Fogyasztható / Consume by", "{fog}"]
+        if len(lines) + len(thaw) + len(best) + 2 > 4:
+            fog = ["Fog: {fog}"]
+    else:
+        fog = []
+    return "\n".join(lines + fog + thaw + best)
+
+
+def settings_template(s: dict) -> str:
+    """Az egész üzlet sablonja: a kézzel írt sablon (haladó) erősebb, mint a kapcsolók."""
+    return (s.get("label_template") or "").strip() or template_from_toggles(s) or DEFAULT_LABEL_TEMPLATE
+
+
 def label_fields(rec: dict) -> dict[str, str]:
     def dt(v):
         if not v:

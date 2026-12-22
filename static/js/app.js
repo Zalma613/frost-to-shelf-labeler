@@ -1,4 +1,4 @@
-import { renderLabel, toPrintCanvas, canvasToRows } from "./label.js";
+import { renderLabel, toPrintCanvas, canvasToRows, loadLogo, logoSrc } from "./label.js";
 import { NiimbotBle } from "./niimbot.js";
 import { scanBarcode, scanExpiry, takeLastFrame, takeLastDate, readExpiry } from "./scanner.js";
 
@@ -263,6 +263,7 @@ $("#a4Reset")?.addEventListener("click", async () => {
 async function printLines(lines, qty, onProgress = () => {}) {
   const s = state.settings;
   if (s.print_mode === "none") return false;
+  await loadLogo(s);
   if (s.print_mode === "a4") {
     onProgress(0.3);
     const cv = renderLabel(document.createElement("canvas"), lines, s);
@@ -1087,16 +1088,60 @@ function settingsFromForm() {
   return out;
 }
 const SAMPLE_FIELDS = { kod: "4", nev: "Hotdog kifli", kategoria: "Kifli", fog: "2026.12.31. 15:00", kiolv: "2026.12.21. 15:00", kivet: "2026.12.21. 07:00", gyari: "2027.01.15.", db: "1" };
-function sampleLines(tpl) {
-  const t = (tpl || "").trim();
-  if (!t) return SAMPLE;
+/** A kapcsolókból összerakott sablon (tükrözi: app/logic.py template_from_toggles). */
+function templateFromToggles(v) {
+  const on = (k, d) => (v[k] === undefined || v[k] === "" ? d : v[k]) === "1";
+  const first = [on("label_show_code", "1") && "#{kod}", on("label_show_name", "1") && "{nev}"].filter(Boolean).join(" ");
+  const lines = first ? [first] : [];
+  const thaw = on("label_show_thaw", "0") ? ["Kiolv: {kiolv}"] : [], best = on("label_show_factory", "0") ? ["Gyári: {gyari}"] : [];
+  let fog = on("label_show_fog", "1") ? ["Fogyasztható / Consume by", "{fog}"] : [];
+  if (fog.length && lines.length + thaw.length + best.length + 2 > 4) fog = ["Fog: {fog}"];
+  return [...lines, ...fog, ...thaw, ...best].join("\n");
+}
+function sampleLines(tpl, v = {}) {
+  const t = (tpl || "").trim() || templateFromToggles(v) || "#{kod} {nev}";
   return t.replaceAll("|", "\n").replace(/\{(\w+)\}/g, (m, k) => SAMPLE_FIELDS[k] ?? m)
     .split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 4);
 }
 function drawSettingsPreview() {
   const v = settingsFromForm();
-  renderLabel($("#sCanvas"), sampleLines(v.label_template), { ...state.settings, ...v });
+  renderLabel($("#sCanvas"), sampleLines(v.label_template, v), { ...state.settings, ...v });
+  const f = $("#settingsForm");
+  $("#logoPrev").src = logoSrc(v);
+  $("[data-logo]", f).classList.toggle("hidden", v.label_show_logo !== "1");
 }
+window.addEventListener("logoready", () => {
+  if (state.view === "settings") drawSettingsPreview();
+  else if (state.view === "confirm" && state.confirm) drawConfirm();
+  else if (state.view === "custom") drawCustom();
+});
+/** A feltöltött képet kisebbre méretezi (max. 240 px magas), fehér háttérrel, PNG-ként. */
+function logoFromFile(file) {
+  return new Promise((res, rej) => {
+    const url = URL.createObjectURL(file), im = new Image();
+    im.onload = () => {
+      const sc = Math.min(1, 240 / im.height, 480 / im.width);
+      const c = document.createElement("canvas");
+      c.width = Math.max(1, Math.round(im.width * sc)); c.height = Math.max(1, Math.round(im.height * sc));
+      const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(im, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url); res(c.toDataURL("image/png"));
+    };
+    im.onerror = () => { URL.revokeObjectURL(url); rej(new Error("A képet nem tudtam megnyitni.")); };
+    im.src = url;
+  });
+}
+$("#logoFile").addEventListener("change", async (e) => {
+  const file = e.target.files[0]; e.target.value = ""; if (!file) return;
+  try {
+    const data = await logoFromFile(file);
+    if (data.length > 140000) throw new Error("A logó túl nagy, válassz egyszerűbb képet.");
+    const f = $("#settingsForm"); f.elements.label_logo.value = data;
+    state.dirty.settings = true; drawSettingsPreview();
+  } catch (err) { toast(err.message, "err"); }
+});
+$("#logoReset").addEventListener("click", () => {
+  $("#settingsForm").elements.label_logo.value = ""; state.dirty.settings = true; drawSettingsPreview();
+});
 $("#scanDebug").checked = localStorage.getItem("scanDebug") === "1";
 $("#scanDebug").addEventListener("change", (e) => localStorage.setItem("scanDebug", e.target.checked ? "1" : "0"));
 $("#tplReset").addEventListener("click", () => { $("#settingsForm").elements.label_template.value = ""; drawSettingsPreview(); });
