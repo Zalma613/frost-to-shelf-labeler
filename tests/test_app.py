@@ -459,9 +459,10 @@ def test_print_image_limits(client):
     import base64, io
     big = Image.new("L", (400, 20), 255)
     buf = io.BytesIO(); big.save(buf, "PNG")
-    r = client.post("/api/print-image", json={"image": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()})
-    assert r.status_code == 400
-    assert client.post("/api/print-image", json={"image": "A" * (2 * 1024 * 1024 + 1)}).status_code == 400
+    lid = client.post("/api/thaw", json={"product_id": _wrap(client)["id"]}).json()["log"]["id"]
+    r = client.post("/api/print-image", json={"image": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode(), "log_id": lid})
+    assert r.status_code == 400 and "384" in r.json()["detail"]
+    assert client.post("/api/print-image", json={"image": "A" * (2 * 1024 * 1024 + 1), "log_id": lid}).status_code == 400
 
 
 def test_doc_write_failure_is_retried_without_duplicates(client, tmp_path, monkeypatch):
@@ -830,11 +831,12 @@ def test_print_a4_is_done_by_server(client, monkeypatch, tmp_path):
     buf = io.BytesIO(); Image.new("1", (320, 160), 0).save(buf, "PNG")
     img = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
     client.put("/api/settings", json={"values": {"print_mode": "a4", "a4_cols": "3", "a4_rows": "8"}})
-    r = client.post("/api/print-a4", json={"image": img, "quantity": 5})
-    assert r.status_code == 200 and r.json()["a4_next"] == 5
+    lid = client.post("/api/thaw", json={"product_id": _wrap(client)["id"]}).json()["log"]["id"]
+    r = client.post("/api/print-a4", json={"image": img, "quantity": 5, "log_id": lid})
+    assert r.status_code == 200 and r.json()["a4_next"] == 5 and "nyomtatási sorba" in r.json()["message"]
     assert len(sent) == 1 and sent[0].suffix == ".pdf" and sent[0].exists()
     assert client.get("/api/settings").json()["a4_next"] == "5"
-    r = client.post("/api/print-a4", json={"image": img, "quantity": 20})      # átfordul a következő lapra
+    r = client.post("/api/print-a4", json={"image": img, "quantity": 20, "log_id": lid})      # átfordul a következő lapra
     assert r.json()["a4_next"] == (5 + 20) % 24
     assert client.post("/api/print-a4/reset").json()["a4_next"] == 0
 
@@ -846,7 +848,8 @@ def test_print_a4_without_printer_reports_error(client, monkeypatch, tmp_path):
     monkeypatch.setattr(db, "DATA_DIR", tmp_path)
     monkeypatch.setattr(shutil, "which", lambda *_: None)
     buf = io.BytesIO(); Image.new("1", (320, 160), 0).save(buf, "PNG")
-    r = client.post("/api/print-a4", json={"image": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode(), "quantity": 1})
+    lid = client.post("/api/thaw", json={"product_id": _wrap(client)["id"]}).json()["log"]["id"]
+    r = client.post("/api/print-a4", json={"image": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode(), "quantity": 1, "log_id": lid})
     assert r.status_code == 503
 
 
@@ -1025,6 +1028,6 @@ def test_expiry_dotmatrix_dots_lost():
     from datetime import date
     from app import vision
     t = date(2026, 12, 22)
-    assert vision.parse_expiry("LOT : K1012\n1081127\n59951971000436", t) == "2027-11-08"
+    assert vision.parse_expiry("LOT : K1012\nFF 1081127\n59951971000436", t) == "2027-11-08"
     assert vision.parse_expiry("FF/08.11.27", t) == "2027-11-08"
     assert vision.parse_expiry("5995197000436\n12480733", t) is None

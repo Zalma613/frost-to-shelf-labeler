@@ -224,6 +224,8 @@ MAX_IMAGE_CHARS = 2 * 1024 * 1024
 class PrintImageIn(BaseModel):
     image: str
     quantity: int = Field(1, ge=1, le=99)
+    log_id: Optional[int] = None             # naplózott kiolvasztás (vagy újranyomtatása)
+    custom_print_id: Optional[int] = None    # naplózott egyedi matrica
 
 
 class RebuildIn(BaseModel):
@@ -1030,8 +1032,31 @@ async def printer_status():
     return await printer.check_status(s)
 
 
-@app.post("/api/print-image")
-async def print_image(data: PrintImageIn):
+PRINT_FRESH_MIN = 10
+NO_TARGET_MSG = "Nyomtatás csak naplózott tartalomra lehetséges (hiányzik a log_id vagy a custom_print_id)."
+
+
+def _check_print_target(data: PrintImageIn) -> None:
+    """Csak naplózott tartalom nyomtatható: log_id (nem érvénytelenített sor, újranyomtatás is lehet) vagy
+    custom_print_id (az elmúlt 10 percben készült egyedi matrica)."""
+    if data.log_id is None and data.custom_print_id is None:
+        raise HTTPException(400, NO_TARGET_MSG)
+    with get_conn() as conn:
+        if data.log_id is not None:
+            row = conn.execute("SELECT status FROM thaw_logs WHERE id = ?", (data.log_id,)).fetchone()
+            if not row:
+                raise HTTPException(400, "A naplóbejegyzés nem található.")
+            if row["status"] == "voided":
+                raise HTTPException(409, "Érvénytelenített tétel matricája nem nyomtatható.")
+            return
+        row = conn.execute("SELECT printed_at FROM custom_prints WHERE id = ?", (data.custom_print_id,)).fetchone()
+    if not row:
+        raise HTTPException(400, "Az egyedi matrica naplóbejegyzése nem található.")
+    if not _within(row["printed_at"], PRINT_FRESH_MIN):
+        raise HTTPException(409, "Az egyedi matrica nyomtatási ideje lejárt, készítsd el újra.")
+
+
+def _check_image(data: PrintImageIn) -> None:
     if len(data.image) > MAX_IMAGE_CHARS:
         raise HTTPException(400, "Túl nagy kép (legfeljebb 2 MB).")
     try:
@@ -1040,6 +1065,12 @@ async def print_image(data: PrintImageIn):
         raise HTTPException(400, "A kép nem olvasható.")
     if w > 384 or h > 800:
         raise HTTPException(400, "A kép legfeljebb 384×800 pixel lehet.")
+
+
+@app.post("/api/print-image")
+async def print_image(data: PrintImageIn):
+    _check_print_target(data)
+    _check_image(data)
     with get_conn() as conn:
         s = get_settings(conn)
     try:
@@ -1060,10 +1091,46 @@ class ScanIn(BaseModel):
     fast: bool = False                      # gyors kérés: kevesebb változatot próbál (sűrű, kis képek)
 
 
+# Egyszerre legfeljebb 2 vonalkód-olvasás és 1 OCR fut; ha 2 mp-en belül nem szabadul fel hely, 503 (a kliens tartaléka kezeli).
+SCAN_WAIT_SECONDS = 2.0
+EXPIRY_EVERY_N = 4                          # kódolvasó módban az OCR csak minden 4. kérésnél fut
+MAX_SCAN_CHARS = 3 * 1024 * 1024
+_sems: dict[str, tuple] = {}
+_expiry_counts: dict[str, int] = {}
+
+
+def _sem(name: str, n: int) -> asyncio.Semaphore:
+    """Eseményhurkonként egy példány (a modulszintű szemafor új hurokkal, pl. tesztben, nem használható újra)."""
+    loop = asyncio.get_running_loop()
+    cur = _sems.get(name)
+    if not cur or cur[0] is not loop:
+        cur = _sems[name] = (loop, asyncio.Semaphore(n))
+    return cur[1]
+
+
+async def _guarded(name: str, n: int, fn, *args):
+    sem = _sem(name, n)
+    try:
+        await asyncio.wait_for(sem.acquire(), SCAN_WAIT_SECONDS)
+    except asyncio.TimeoutError:
+        raise HTTPException(503, "Foglalt, próbáld újra.")
+    try:
+        return await asyncio.to_thread(fn, *args)
+    finally:
+        sem.release()
+
+
+class ScanIn(BaseModel):
+    image: str
+    mode: Literal["code", "expiry"] = "code"
+    expiry: bool = False                    # vonalkód mellett a lejáratot is keresse ugyanazon a képen (teljes képkocka)
+    fast: bool = False                      # gyors kérés: kevesebb változatot próbál (sűrű, kis képek)
+
+
 @app.post("/api/scan")
-async def scan_image(data: ScanIn):
+async def scan_image(data: ScanIn, request: Request):
     """A telefon képkockát küld, a vonalkódot / lejáratot a szerver olvassa ki (zxing-cpp, RapidOCR)."""
-    if len(data.image) > 6 * 1024 * 1024:
+    if len(data.image) > MAX_SCAN_CHARS:
         raise HTTPException(400, "Túl nagy kép.")
     try:
         img = printer.decode_data_url(data.image)
@@ -1073,42 +1140,57 @@ async def scan_image(data: ScanIn):
     try:
         if data.mode == "code":
             t0 = time.perf_counter()
-            codes = await asyncio.to_thread(vision.read_codes, img, 3.0, data.fast)
-            out = {"codes": codes, "code": codes[0] if codes else None}
+            codes = await _guarded("codes", 2, vision.read_codes, img, 3.0, data.fast)
+            out = {"codes": codes, "code": codes[0] if codes else None, "date": None}
             if data.expiry:
-                try:
-                    out["date"] = (await asyncio.to_thread(vision.read_expiry, img))["date"]
-                except vision.VisionUnavailable:
-                    out["date"] = None
+                ip = _client_ip(request)
+                n = _expiry_counts[ip] = _expiry_counts.get(ip, -1) + 1
+                if n % EXPIRY_EVERY_N == 0 and not _sem("ocr", 1).locked():      # csak minden 4. kérésnél; foglalt OCR-nél kihagyja
+                    try:
+                        r = await _guarded("ocr", 1, vision.read_expiry, img)
+                        out["date"], out["ambiguous"], out["dates"] = r["date"], r["ambiguous"], r["dates"]
+                    except (vision.VisionUnavailable, HTTPException):
+                        out["date"] = None
             out["ms"] = round((time.perf_counter() - t0) * 1000)
             return out
-        r = await asyncio.to_thread(vision.read_expiry, img)
-        return {"date": r["date"], "text": r["text"]}
+        r = await _guarded("ocr", 1, vision.read_expiry, img)
+        return {"date": r["date"], "text": r["text"], "ambiguous": r["ambiguous"], "dates": r["dates"]}
     except vision.VisionUnavailable as exc:
         raise HTTPException(503, f"A szerveroldali olvasó nem érhető el: {exc}")
+
+
+_a4_lock = threading.Lock()
+A4_QUEUED_MSG = "A lap a nyomtatási sorba került."
+
+
+def _print_a4_locked(data: PrintImageIn) -> int:
+    """A „következő szabad hely” olvasása, a nyomtatás és az írás egyetlen zárban (két kérés ne kapja ugyanazt a helyet)."""
+    with _a4_lock:
+        with get_conn() as conn:
+            s = get_settings(conn)
+        cols = min(8, max(1, int(s.get("a4_cols") or 3))); rows = min(20, max(1, int(s.get("a4_rows") or 8)))
+        start = int(s.get("a4_next") or 0) % (cols * rows)
+        nxt = a4.print_sheet(data.image, data.quantity, cols, rows, start, db.DATA_DIR / "print")
+        with get_conn() as conn:
+            conn.execute("INSERT INTO settings(key, value) VALUES ('a4_next', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (str(nxt),))
+        return nxt
 
 
 @app.post("/api/print-a4")
 async def print_a4(data: PrintImageIn):
     """A4 matricalap: a szerver rakja össze és küldi a gép alapértelmezett nyomtatójára (nem a telefon nyomtat)."""
-    if len(data.image) > MAX_IMAGE_CHARS:
-        raise HTTPException(400, "Túl nagy kép (legfeljebb 2 MB).")
-    with get_conn() as conn:
-        s = get_settings(conn)
-    cols = min(8, max(1, int(s.get("a4_cols") or 3))); rows = min(20, max(1, int(s.get("a4_rows") or 8)))
-    start = int(s.get("a4_next") or 0) % (cols * rows)
+    _check_print_target(data)
+    _check_image(data)
     try:
-        nxt = await asyncio.to_thread(a4.print_sheet, data.image, data.quantity, cols, rows, start, db.DATA_DIR / "print")
+        nxt = await asyncio.to_thread(_print_a4_locked, data)
     except printer.PrinterError as exc:
         raise HTTPException(503, str(exc))
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(503, f"Nyomtatási hiba: {exc}")
-    with get_conn() as conn:
-        conn.execute("INSERT INTO settings(key, value) VALUES ('a4_next', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (str(nxt),))
-    return {"ok": True, "a4_next": nxt}
+    return {"ok": True, "a4_next": nxt, "message": A4_QUEUED_MSG}
 
 
-@app.post("/api/print-a4/reset")
+@app.post("/api/print-a4/reset", dependencies=[Depends(require_admin)])
 def print_a4_reset():
     with get_conn() as conn:
         conn.execute("INSERT INTO settings(key, value) VALUES ('a4_next', '0') ON CONFLICT(key) DO UPDATE SET value = '0'")

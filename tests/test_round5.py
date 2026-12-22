@@ -416,3 +416,109 @@ def test_document_per_log_group_in_file_name(client, monkeypatch, tmp_path):
 
 def test_default_columns_unchanged():
     assert documents.DEFAULT_CONFIG["columns"] == ["thaw_code", "product_name", "factory_expiry", "removed_at", "thawed_at", "consume_until"]
+
+
+# ---------------------------------------------------------------- K2 OCR-es lejárat
+
+def test_expiry_ocr_narrow_range_and_ambiguity():
+    from app import vision
+    t = date(2026, 12, 22)
+    assert vision.parse_expiry("LOT 120635", t) is None
+    assert vision.parse_expiry("FF/08.11.27", t) == "2027-11-08"
+    assert vision.parse_expiry("FF 1081127", t) == "2027-11-08"
+    assert vision.parse_expiry("1081127", t) is None                      # lejáratra utaló szó nélkül nem dátum
+    assert vision.parse_expiry("2041.01.01", t) is None
+    assert vision.parse_expiry("2029.12.23", t) is None and vision.parse_expiry("2029.12.22", t) == "2029-12-22"
+    r = vision.analyze_expiry("EXP 2027.03.01 PROD 2026.11.01", t)
+    assert r["date"] == "2027-03-01" and r["ambiguous"] is True and r["dates"] == ["2026-11-01", "2027-03-01"]
+    assert vision.analyze_expiry("EXP 2027.03.01", t)["ambiguous"] is False
+    assert vision.MAX_EXPIRY_YEARS == 3
+
+
+# ---------------------------------------------------------------- K3 szerveroldali olvasás
+
+def _png_url(w=100, h=50):
+    import base64, io
+    from PIL import Image
+    buf = io.BytesIO(); Image.new("RGB", (w, h), "white").save(buf, "PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+def test_scan_busy_returns_503_after_wait(client, monkeypatch):
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from app import main, vision
+    monkeypatch.setattr(main, "SCAN_WAIT_SECONDS", 0.4)
+    monkeypatch.setattr(vision, "read_codes", lambda img, t, fast: (time.sleep(1.5), [])[1])
+    img = _png_url()
+
+    def call(_):
+        return client.post("/api/scan", json={"image": img, "mode": "code"}).status_code
+
+    with ThreadPoolExecutor(3) as ex:
+        futs = []
+        for i in range(3):
+            futs.append(ex.submit(call, i)); time.sleep(0.05)
+        codes = sorted(f.result() for f in futs)
+    assert codes == [200, 200, 503]
+
+
+def test_scan_expiry_only_every_fourth_request_and_size_limit(client, monkeypatch):
+    from app import main, vision
+    calls = []
+    monkeypatch.setattr(vision, "read_codes", lambda img, t, fast: [])
+    monkeypatch.setattr(vision, "read_expiry", lambda img: (calls.append(1), {"date": "2027-01-01", "dates": ["2027-01-01"], "ambiguous": False, "text": ""})[1])
+    main._expiry_counts.clear()
+    dates = [client.post("/api/scan", json={"image": _png_url(), "mode": "code", "expiry": True}).json()["date"] for _ in range(8)]
+    assert dates == ["2027-01-01", None, None, None, "2027-01-01", None, None, None] and len(calls) == 2
+    assert client.post("/api/scan", json={"image": "A" * (3 * 1024 * 1024 + 1)}).status_code == 400
+
+
+# ---------------------------------------------------------------- K4 nyomtatás
+
+def test_print_requires_logged_content(client, monkeypatch, tmp_path):
+    from app import a4
+    monkeypatch.setattr(a4, "send_to_os", lambda p: None)
+    monkeypatch.setattr(db, "DATA_DIR", tmp_path)
+    img = _png_url(320, 160)
+    for url in ("/api/print-image", "/api/print-a4"):
+        assert client.post(url, json={"image": img}).status_code == 400
+    t = _thaw(client)
+    client.post(f"/api/logs/{t['log']['id']}/undo", json={"token": t["undo_token"]})
+    for url in ("/api/print-image", "/api/print-a4"):
+        assert client.post(url, json={"image": img, "log_id": t["log"]["id"]}).status_code == 409
+        assert client.post(url, json={"image": img, "log_id": 9999}).status_code == 400
+        assert client.post(url, json={"image": img, "custom_print_id": 9999}).status_code == 400
+    cp = client.post("/api/custom-print", json={"lines": ["Teszt"]}).json()
+    assert client.post("/api/print-a4", json={"image": img, "custom_print_id": cp["id"]}).status_code == 200
+    with db.get_conn() as conn:
+        conn.execute("UPDATE custom_prints SET printed_at = ?", ((logic.now() - timedelta(minutes=30)).isoformat(),))
+    assert client.post("/api/print-a4", json={"image": img, "custom_print_id": cp["id"]}).status_code == 409
+    big = _png_url(500, 100)
+    assert client.post("/api/print-a4", json={"image": big, "log_id": _thaw(client)["log"]["id"]}).status_code == 400
+
+
+def test_a4_reset_needs_pin(client):
+    _set_pin(client)
+    assert client.post("/api/print-a4/reset").status_code in (401, 403)
+    assert client.post("/api/print-a4/reset", headers={"X-Admin-Pin": "1234"}).status_code == 200
+
+
+def test_parallel_a4_prints_get_different_start(client, monkeypatch):
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from app import a4
+    starts = []
+
+    def fake(data_url, qty, cols, rows, start, out_dir):
+        starts.append(start)
+        time.sleep(0.3)
+        return (start + qty) % (cols * rows)
+
+    monkeypatch.setattr(a4, "print_sheet", fake)
+    lid = _thaw(client)["log"]["id"]
+    img = _png_url(320, 160)
+    with ThreadPoolExecutor(2) as ex:
+        rs = list(ex.map(lambda _: client.post("/api/print-a4", json={"image": img, "quantity": 2, "log_id": lid}), range(2)))
+    assert all(r.status_code == 200 for r in rs)
+    assert sorted(starts) == [0, 2]
