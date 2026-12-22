@@ -16,6 +16,9 @@ from app.netinfo import local_ips
 
 
 def main() -> None:
+    for stream in (sys.stdout, sys.stderr):  # csővezetékben / régi kódlapú konzolon se haljon el az ékezetes kiírás
+        if stream is not None and hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     ap = argparse.ArgumentParser(description="Fresh Corner kiolvasztás szerver")
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=8000)
