@@ -1,6 +1,6 @@
 import { renderLabel, toPrintCanvas, canvasToRows } from "./label.js";
 import { NiimbotBle } from "./niimbot.js";
-import { scanBarcode, scanExpiry, takeLastFrame, readExpiry } from "./scanner.js";
+import { scanBarcode, scanExpiry, takeLastFrame, takeLastDate, readExpiry } from "./scanner.js";
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -421,7 +421,9 @@ $("#cExpScan").addEventListener("click", async () => {
 // Beolvasás után megnyitja a kamerát a lejárathoz (Mégse-vel kihagyható).
 async function autoExpiry(product) {
   const still = () => state.confirm?.product.id === product.id && !state.confirm.done && !$("#cExpiry").value;
-  takeLastFrame();      // a vonalkód képén nem keresünk: a kamera azonnal a lejáratot nézi (gyorsabb)
+  takeLastFrame();
+  const found = takeLastDate();       // ha a vonalkód olvasása közben a lejárat is látszott, nem nyitjuk meg újra a kamerát
+  if (found && still()) { suggestExpiry(found); return; }
   if (!still()) return;
   try { const d = await scanExpiry(); if (d && still()) suggestExpiry(d); } catch (e) { toast(e?.message || String(e), "err"); }
 }

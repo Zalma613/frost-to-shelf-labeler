@@ -925,6 +925,7 @@ async def print_image(data: PrintImageIn):
 class ScanIn(BaseModel):
     image: str
     mode: Literal["code", "expiry"] = "code"
+    expiry: bool = False                    # vonalkód mellett a lejáratot is keresse ugyanazon a képen (teljes képkocka)
     fast: bool = False                      # gyors kérés: kevesebb változatot próbál (sűrű, kis képek)
 
 
@@ -942,7 +943,14 @@ async def scan_image(data: ScanIn):
         if data.mode == "code":
             t0 = time.perf_counter()
             codes = await asyncio.to_thread(vision.read_codes, img, 3.0, data.fast)
-            return {"codes": codes, "code": codes[0] if codes else None, "ms": round((time.perf_counter() - t0) * 1000)}
+            out = {"codes": codes, "code": codes[0] if codes else None}
+            if data.expiry:
+                try:
+                    out["date"] = (await asyncio.to_thread(vision.read_expiry, img))["date"]
+                except vision.VisionUnavailable:
+                    out["date"] = None
+            out["ms"] = round((time.perf_counter() - t0) * 1000)
+            return out
         r = await asyncio.to_thread(vision.read_expiry, img)
         return {"date": r["date"], "text": r["text"]}
     except vision.VisionUnavailable as exc:
