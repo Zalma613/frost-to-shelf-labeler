@@ -44,19 +44,6 @@ jobs:
           python -m pip install -r requirements.txt pyinstaller
           python -m pytest -q
 
-      - name: Ikonok készítése a logóból
-        run: |
-          python - <<'PY'
-          from PIL import Image
-          im = Image.open("static/img/fox.png").convert("RGBA")
-          side = max(im.size)
-          sq = Image.new("RGBA", (side, side), (0, 0, 0, 0))
-          sq.paste(im, ((side - im.width) // 2, (side - im.height) // 2))
-          sq.resize((256, 256), Image.LANCZOS).save("installer/app.png")
-          sq.save("installer/app.ico", sizes=[(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
-          sq.resize((512, 512), Image.LANCZOS).save("installer/app.icns")
-          PY
-
       - name: PyInstaller
         env:
           APP_VERSION: ${{ steps.ver.outputs.version }}
