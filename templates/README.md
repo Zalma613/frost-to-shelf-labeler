@@ -12,7 +12,7 @@ A kitöltés helye a `config.json` → `documents` részben állítható:
 
 | Beállítás | Jelentés |
 | --- | --- |
-| `columns` | Az oszlopok sorrendje. Lehetséges értékek: `thaw_code`, `product_name`, `category`, `barcode`, `factory_expiry`, `removed_at`, `thawed_at`, `consume_until`, `quantity`. `null` = kihagyott oszlop (pl. aláírás). |
+| `columns` | Az oszlopok sorrendje. Lehetséges értékek: `thaw_code`, `product_name`, `category`, `barcode`, `factory_expiry`, `removed_at`, `thawed_at`, `consume_until`, `quantity`, `note` (visszavonás és megjegyzés; ha nincs ilyen oszlop, a termék neve mellé kerül). `null` = kihagyott oszlop (pl. aláírás). |
 | `docx.table_index` | Hányadik táblázatba írjon (0 = első). |
 | `docx.header_rows` | Fejlécsorok száma a táblázat tetején. |
 | `docx.fill_empty_rows` | Ha a sablonban vannak előre megrajzolt üres sorok, először azokat tölti ki, utána új sort fűz hozzá. |
