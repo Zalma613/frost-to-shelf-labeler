@@ -73,16 +73,28 @@ def _valid(y: int, m: int, d: int) -> bool:
         return False
 
 
+MAX_EXPIRY_YEARS = 3
+# A csupasz, 6 jegyű tartalék mintát csak lejáratra utaló szó mellett fogadjuk el (különben egy tételszám is dátumnak látszana)
+_EXPIRY_WORD = re.compile(r"(?<![A-ZÁÉÍÓÖŐÚÜŰ])(?:EXP|BBE|BB|MHD|LEJ|FF|FE|EF|MIN|FOGY|BEST|USE)")
+
+
+def _shift_years(d: date, years: int) -> date:
+    try:
+        return d.replace(year=d.year + years)
+    except ValueError:                      # február 29.
+        return d.replace(year=d.year + years, day=28)
+
+
 def find_dates(text: str, today: date | None = None) -> list[str]:
     today = today or date.today()
-    y0, y1 = today.year - 1, today.year + 15
+    lo, hi = _shift_years(today, -1), _shift_years(today, MAX_EXPIRY_YEARS)
     t = re.sub(r"(?<=\d)[Oo](?=\d)|(?<=[.\-/\s])[Oo](?=\d)|^[Oo](?=\d)", "0", text or "")
     out: set[str] = set()
 
     def add(y: int, m: int, d: int) -> None:
         if y < 100:
             y += 2000
-        if y0 <= y <= y1 and _valid(y, m, d):
+        if _valid(y, m, d) and lo <= date(y, m, d) <= hi:
             out.add(f"{y:04d}-{m:02d}-{d:02d}")
 
     sep = r"(?:[.\-/,]\s?|\s)"
@@ -97,15 +109,24 @@ def find_dates(text: str, today: date | None = None) -> list[str]:
         if mo:
             add(int(m[3]), mo, int(m[1]))
     if not out:
-        # Pontozott nyomtatás: a pontok és az "FF/" előtag gyakran elvész ("FF/08.11.27" -> "1081127"). Csak akkor, ha másként nincs dátum.
-        for m in re.finditer(r"(?<!\d)[1lI/]?(\d{2})(\d{2})(\d{2})(?!\d)", t):
-            add(int(m[3]), int(m[2]), int(m[1]))
+        # Pontozott nyomtatás (az OCR az FF-et gyakran FE-nek olvassa): a pontok és az "FF/" előtag gyakran elvész ("FF/08.11.27" -> "FF1081127"). Csak akkor,
+        # ha másként nincs dátum, és a számhoz tartozó sorban lejáratra utaló szó van.
+        for line in t.splitlines():
+            if not _EXPIRY_WORD.search(line.upper()):
+                continue
+            for m in re.finditer(r"(?<!\d)[1lI/]?(\d{2})(\d{2})(\d{2})(?!\d)", line):
+                add(int(m[3]), int(m[2]), int(m[1]))
     return sorted(out)
 
 
-def parse_expiry(text: str, today: date | None = None) -> str | None:
+def analyze_expiry(text: str, today: date | None = None) -> dict:
+    """{"date": legkésőbbi érvényes dátum | None, "dates": [összes jelölt], "ambiguous": több különböző jelölt van}."""
     ds = find_dates(text, today)
-    return ds[-1] if ds else None
+    return {"date": ds[-1] if ds else None, "dates": ds, "ambiguous": len(ds) > 1}
+
+
+def parse_expiry(text: str, today: date | None = None) -> str | None:
+    return analyze_expiry(text, today)["date"]
 
 
 _ocr = None
@@ -138,4 +159,4 @@ def _read_expiry(img: Image.Image) -> dict:
         res, _ = _ocr(np.asarray(img)[:, :, ::-1])
     lines = [r[1] for r in (res or [])]
     text = "\n".join(lines)
-    return {"date": parse_expiry(text), "text": text}
+    return {**analyze_expiry(text), "text": text}

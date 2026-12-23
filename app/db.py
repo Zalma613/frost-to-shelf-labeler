@@ -7,6 +7,8 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import logic
+
 if getattr(sys, "frozen", False):
     # Telepített (PyInstaller) változat: a csomagolt fájlok a RESOURCE_DIR-ben vannak,
     # a felhasználói adatok (adatbázis, napló, sablonok) frissítéskor is megmaradnak.
@@ -75,6 +77,30 @@ CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT
 );
+
+-- Egy vonalkód csak egy termékhez tartozhat (normalizált kód; a products.barcode mezőből töltődik)
+CREATE TABLE IF NOT EXISTS product_barcodes (
+    code       TEXT PRIMARY KEY,
+    product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_barcodes_product ON product_barcodes(product_id);
+
+-- Módosítási napló: csak bővíthető, a sorai nem írhatók át és nem törölhetők
+CREATE TABLE IF NOT EXISTS audit_log (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    at         TEXT NOT NULL,
+    actor      TEXT NOT NULL,
+    client     TEXT,
+    action     TEXT NOT NULL,
+    log_id     INTEGER,
+    product_id INTEGER,
+    detail     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_log(at);
+CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit_log
+BEGIN SELECT RAISE(ABORT, 'A módosítási napló nem írható át.'); END;
+CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit_log
+BEGIN SELECT RAISE(ABORT, 'A módosítási napló nem törölhető.'); END;
 """
 
 DEFAULT_SETTINGS: dict[str, str] = {
@@ -124,6 +150,18 @@ def get_conn():
         conn.close()
 
 
+@contextmanager
+def tx(conn: sqlite3.Connection):
+    """Írási tranzakció: minden vagy semmi."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield conn
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    conn.execute("COMMIT")
+
+
 def init_db() -> None:
     with get_conn() as conn:
         conn.executescript(SCHEMA)
@@ -143,6 +181,53 @@ def init_db() -> None:
                     " shelf_life_base, is_quick_button, sort_order) VALUES (?,?,?,?,?,?,?,?)",
                     (name, cat, th, d, h, base, quick, i),
                 )
+        _rebuild_barcodes(conn)
+
+
+class BarcodeTaken(Exception):
+    """A vonalkód már egy másik termékhez tartozik."""
+
+    def __init__(self, code: str, product: str):
+        super().__init__(f"Ez a vonalkód ({code}) már ehhez a termékhez tartozik: {product}.")
+
+
+def set_barcodes(conn: sqlite3.Connection, pid: int, barcode: str | None) -> None:
+    """A termék vonalkódjainak bejegyzése. BarcodeTaken, ha valamelyik már egy másik terméké."""
+    conn.execute("DELETE FROM product_barcodes WHERE product_id = ?", (pid,))
+    for raw in logic.split_barcodes(barcode):
+        code = logic.normalize_barcode(raw)
+        owner = conn.execute("SELECT b.product_id, p.name FROM product_barcodes b JOIN products p ON p.id = b.product_id"
+                             " WHERE b.code = ?", (code,)).fetchone()
+        if owner is None:
+            conn.execute("INSERT INTO product_barcodes(code, product_id) VALUES (?, ?)", (code, pid))
+        elif owner["product_id"] != pid:
+            raise BarcodeTaken(raw, owner["name"])
+
+
+def product_id_by_barcode(conn: sqlite3.Connection, lookup_codes: list[str]) -> int | None:
+    """A beolvasott kódhoz tartozó termék; a kódok sorrendje számít (GS1-nél a GTIN az első)."""
+    for c in lookup_codes:
+        r = conn.execute("SELECT product_id FROM product_barcodes WHERE code = ?", (logic.normalize_barcode(c),)).fetchone() if c else None
+        if r:
+            return r["product_id"]
+    return None
+
+
+def _rebuild_barcodes(conn: sqlite3.Connection) -> None:
+    """Induláskor a termékek vonalkód mezőjéből. Régi adatbázisban előforduló ütközésnél a régebbi terméké a kód."""
+    with tx(conn):
+        conn.execute("DELETE FROM product_barcodes")
+        for p in conn.execute("SELECT id, barcode FROM products WHERE barcode IS NOT NULL ORDER BY id").fetchall():
+            for raw in logic.split_barcodes(p["barcode"]):
+                conn.execute("INSERT OR IGNORE INTO product_barcodes(code, product_id) VALUES (?, ?)",
+                             (logic.normalize_barcode(raw), p["id"]))
+
+
+def audit(conn: sqlite3.Connection, action: str, detail: str, *, actor: str = "pult", client: str | None = None,
+          log_id: int | None = None, product_id: int | None = None) -> None:
+    """Bejegyzés a módosítási naplóba. A módosítással azonos tranzakcióban hívandó."""
+    conn.execute("INSERT INTO audit_log(at, actor, client, action, log_id, product_id, detail) VALUES (?,?,?,?,?,?,?)",
+                 (logic.now().isoformat(), actor, client, action, log_id, product_id, detail))
 
 
 # Új oszlopok a thaw_logs táblában (régi sorok változatlanok maradnak)
@@ -155,11 +240,19 @@ LOG_COLUMNS = {
     "doc_pending": "INTEGER NOT NULL DEFAULT 0",       # a Word/Excel írás nem sikerült: pótolandó
     "doc_pending_fmts": "TEXT",
     "waste_qty": "INTEGER",                                # selejt db (papír napló), utólag adható meg
+    "voided_at": "TEXT",                                   # visszavont rögzítés: a sor megmarad, de nem számít
+    "note": "TEXT",                                        # utólagos megjegyzés / javítás (vezető)
+    "void_reason": "TEXT",                                 # a visszavonás oka
+    "undo_token_hash": "TEXT",                             # a rögzítő eszköz visszavonási kódjának hash-e
+    "capped_by_factory": "INTEGER NOT NULL DEFAULT 0",     # 1: a gyári lejárat rövidítette le a határidőt
+    "log_prefix_snapshot": "TEXT",                         # a termék betűjele a rögzítéskor
+    "log_group_snapshot": "TEXT",                          # a termék napló-csoportja a rögzítéskor
 }
 
 PRODUCT_COLUMNS = {
-    "log_group": "TEXT",                                   # papír napló csoportja: wrap | kolbasz | kifli
+    "log_group": "TEXT",                                   # papír napló csoportja (szabad szöveg, pl. wrap, kolbasz, kifli)
     "log_prefix": "TEXT",                                  # sorszám betűjele a naplóban (K, S, XXL M, F …)
+    "approved": "INTEGER NOT NULL DEFAULT 1",              # 0 = PIN nélkül vették fel, vezetői jóváhagyásra vár
 }
 
 
@@ -214,6 +307,7 @@ def row_to_product(r: sqlite3.Row) -> dict:
     d = dict(r)
     d["is_quick_button"] = bool(d["is_quick_button"])
     d["require_factory_expiry"] = bool(d["require_factory_expiry"])
+    d["approved"] = bool(d["approved"])
     return d
 
 
@@ -221,5 +315,6 @@ def row_to_log(r: sqlite3.Row) -> dict:
     d = dict(r)
     d["product_name"] = d.pop("product_name_snapshot")
     d["category"] = d.pop("category_snapshot")
+    d.pop("undo_token_hash", None)                 # sosem kerül ki az API-ba
     d["label_lines"] = (d.get("label_text") or "").split("\n") if d.get("label_text") else []
     return d
