@@ -41,6 +41,9 @@ A telepítők **nincsenek kódaláírással ellátva**, ezért az első indítá
 - **macOS** („sérült” vagy „nem ellenőrizhető fejlesztő”): jobb klikk az appon → **Megnyitás**, vagy terminálban: `xattr -dr com.apple.quarantine /Applications/FrostToShelf.app`.
 - **Linux (.deb):** `sudo apt install ./FrostToShelf-*.deb`.
 
+### macOS (.dmg)
+A csomagolt app megnyitáskor kis ablakot mutat: a szerver állapotát, a gépen és a hálózaton elérhető címet, a telefonos QR-kódot és a „Leállítás és kilépés” gombot. Az ablak bezárása leállítja a szervert. Fejlesztéskor bárhol: `python run.py --gui` (Tk kell hozzá), ablak nélkül: `--no-gui`. Az app nincs aláírva: első indításkor jobb klikk → Megnyitás.
+
 ### Windows (Pythonnal)
 1. Telepítsd a Pythont a [python.org](https://www.python.org/downloads/) oldalról, és pipáld be az „Add to PATH” opciót.
 2. Kattints duplán a `start_windows.bat` fájlra. Első indításkor magától telepíti a szükséges csomagokat.
