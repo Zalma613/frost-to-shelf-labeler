@@ -7,13 +7,17 @@ Böngészőből használható alkalmazás a kiolvasztások rögzítésére: vona
 - **Gyors kiolvasztás:** egy beolvasás vagy gyorsgomb, utána egy koppintás a **MENTÉS ÉS NYOMTATÁS** gombra.
 - **Vonalkódok:** EAN-8/13, UPC, ITF, Code 128 és GS1-128. GS1 kódból a gyári lejárat automatikusan kiolvasható (AI 17/15). Kamerával vagy USB/Bluetooth vonalkód-olvasóval is működik.
 - **Ismeretlen vonalkód:** azonnal megjelenik az „Új vonalkód!” űrlap. Mentés után a kiolvasztás folytatódik.
+- **PIN nélkül felvett termék:** azonnal használható, de „jóváhagyásra vár” jelölést kap, amíg a vezető a Termékek fülön el nem menti. Egy vonalkód csak egy termékhez tartozhat; már kiadott kód nem vehető át.
+- **Gyári lejárat:** a matricára soha nem kerül a gyári lejáratnál későbbi határidő (a feltüntetett nap még beleszámít). Lejárt vagy a lejárat előtt már ki nem olvadó termék nem rögzíthető.
 - **Termékenként saját szabály:** kiolvadási óra, fogyaszthatóság napban és/vagy órában, számítási alap (kiolvadástól vagy kivételtől), gyorsgomb, kötelező gyári lejárat, egyedi matricaszöveg és külön sablon.
 - **Sorszám termékenként:** minden terméknek saját futó száma van (a hotdog gyorsabban fogy, mint a wrap). A következő szám a terméknél állítható, az újrakezdés módja (soha / naponta / havonta) a Beállítások fülön.
 - **Egész órás idők:** a matricán és a Word/Excel naplóban egész órák szerepelnek. A kerekítés csak a **matricára** vonatkozik: a kiolvadás felfelé, a fogyaszthatóság lefelé kerekedik, így a matricán soha nem áll későbbi határidő a valódinál. A napló (Word/Excel, adatbázis) a valódi, percre pontos időt tárolja. Átállítható percre pontosra.
 - **Matrica:** bal oldalon a sorszám és a név, alatta kis „Fogyasztható / Consume by” felirat és a határidő, pl. `#4 Hotdog kifli` / `Fogyasztható / Consume by` / `2026.12.31. 15:00`. A matricára nem kerül logó.
 - **Napló:** havi `output/haccp_ÉÉÉÉ_HH.docx` és `.xlsx` fájlok, amelyek a sablonból jönnek létre. Lásd: [templates/README.md](templates/README.md).
-- **Word papírok a webappban:** a Napló fülön a „Word papírok” panelen .docx fájl tölthető fel, és a havi napló .docx fájlja is megnyitható. A szöveg és a táblázatok közvetlenül a böngészőben szerkeszthetők (sor hozzáadása/törlése is), a formázás megmarad. Mentés előtt az előző változat az `output/backup` mappába kerül; ha közben új kiolvasztás került a fájlba, a mentés ütközést jelez. Csak a törzs szövege szerkeszthető (élőfej/élőláb, szövegdoboz, kép nem). Vezetői PIN kell hozzá.
-- **Pulton lévő tételek:** a főképernyőn a még le nem zárt kiolvasztások, lejárat szerint rendezve (lejárt: piros, 3 órán belül lejáró: sárga). „Elfogyott” / „Kidobva” gombbal zárhatók.
+- **Word papírok a webappban:** a Napló fülön a „Word papírok” panelen .docx fájl tölthető fel, és a havi napló .docx fájlja is megnyitható. A papírok szövege és táblázatai közvetlenül a böngészőben szerkeszthetők (sor hozzáadása/törlése is), a formázás megmarad. A havi napló táblázata csak olvasható, mert az adatbázisból készül; a körülötte lévő szöveg (egység, hónap, felelős) írható, és az automatikus frissítések után is megmarad. Mentés előtt az előző változat az `output/backup` mappába kerül; ha közben új kiolvasztás került a fájlba, a mentés ütközést jelez. Csak a törzs szövege szerkeszthető (élőfej/élőláb, szövegdoboz, kép nem). Vezetői PIN kell hozzá.
+- **Pulton lévő tételek:** a főképernyőn a még le nem zárt kiolvasztások, lejárat szerint rendezve (lejárt: piros, 3 órán belül lejáró: sárga). „Elfogyott” / „Kidobva” gombbal zárhatók. Lejárt tétel csak külön megerősítéssel zárható „Elfogyott”-ként, a selejt pedig nem lehet több a kivett mennyiségnél.
+- **Nyomon követhető napló:** a visszavont rögzítés sora nem törlődik, hanem „VISSZAVONVA” jelöléssel megmarad a Napló fülön és a Word/Excel naplóban is. Utólagos javításhoz a vezető megjegyzést írhat a tételhez (ceruza a Napló fülön), ez is bekerül a havi fájlokba. A visszavonás, lezárás, selejt, megjegyzés és a termékek módosítása a „Módosítások” listában látszik; ezek a bejegyzések nem írhatók át és nem törölhetők.
+- **Nyitott Word/Excel:** ha a havi fájl éppen nyitva van, egyik fájl sem változik; a módosítás a következő kiolvasztáskor, letöltéskor vagy indításkor magától bekerül.
 - **Darabszám-kérdés:** a Beállításokban kapcsolható („Beolvasás után kérdezze meg a darabszámot”, alapból ki). Kikapcsolva a beolvasás közvetlenül a megerősítő képernyőre visz, ahol a léptetővel állítható a darabszám.
 - **Új verzió jelzése:** a szerver a kódja hash-éből verziót számol (`GET /api/version`). Ha frissítés után a nyitott oldal eltérő verziót lát (5 percenként ellenőrzi), „Új verzió érhető el” sáv jelenik meg, koppintásra újratölt. A felület fájljai minden betöltéskor újraellenőrződnek (`no-cache`, ETag).
 - **Egyedi matrica:** csak vezetői PIN-nel nyomtatható, naplózódik, és határidős (dátumos) szöveg nem engedett.
@@ -106,11 +110,14 @@ Ha a matrica elcsúszik vagy fejjel lefelé jön ki, használd a „Középre ig
 | `PUT /api/products/{id}` | Termék módosítása (admin) |
 | `DELETE /api/products/{id}` | Termék törlése (admin). A naplóbejegyzések megmaradnak. |
 | `POST /api/parse-barcode` | Vonalkód elemzése, a termék és a GS1 lejárat kinyerése |
-| `POST /api/thaw/preview` | Kiszámolt idők és matrica-előnézet mentés nélkül |
+| `POST /api/thaw/preview` | Kiszámolt idők és matrica-előnézet mentés nélkül (`factory_expiry` megadható) |
 | `POST /api/thaw` | Kiolvasztás rögzítése: adatbázis, Word/Excel napló, matrica sorai |
 | `GET /api/logs/today`, `GET /api/logs?day=ÉÉÉÉ-HH-NN` | Napi lista |
+| `POST /api/logs/{id}/undo`, `/close`, `/reopen`, `/waste` | Visszavonás (10 percen belül), lezárás, újranyitás, selejt |
+| `POST /api/logs/{id}/note` | Megjegyzés / javítás a tételhez (admin) |
+| `GET /api/audit?day=ÉÉÉÉ-HH-NN` | A nap módosításai |
 | `GET /api/export-docx`, `GET /api/export-xlsx` | Havi napló letöltése (`?month=ÉÉÉÉ-HH&template=…`) |
-| `POST /api/documents/rebuild` | Havi napló újraépítése az adatbázisból (admin) |
+| `POST /api/documents/rebuild` | Havi napló újraépítése a sablonból és az adatbázisból (admin) |
 | `POST /api/templates` | Sablon feltöltése (admin) |
 | `GET/PUT /api/settings`, `POST/DELETE /api/logo` | Beállítások és logó |
 | `POST /api/print-image` | Matrica képének nyomtatása USB-n vagy a szerver Bluetooth-án |

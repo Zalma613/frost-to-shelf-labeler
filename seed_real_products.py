@@ -56,13 +56,14 @@ def main() -> None:
                 print(f"  megvan: {name}")
                 continue
             order += 1
-            if code and conn.execute("SELECT 1 FROM products WHERE barcode = ?", (code,)).fetchone():
+            if code and db.product_id_by_barcode(conn, code.split()):
                 code = None                       # ez a vonalkód már másik terméknél van
-            conn.execute(
+            cur = conn.execute(
                 "INSERT INTO products(name, category, thaw_hours, shelf_life_days, shelf_life_hours, shelf_life_base,"
                 " is_quick_button, require_factory_expiry, barcode, sort_order, log_group, log_prefix)"
                 " VALUES (?,?,?,?,?,'thawed',1,1,?,?,?,?)",
                 (name, cat, th, days, hours, code, order, *log_info(name)))
+            db.set_barcodes(conn, cur.lastrowid, code)
             added += 1
             print(f"  új: {name}")
     print(f"Kész, {added} termék került be.")

@@ -83,11 +83,11 @@ def test_gs1_day_zero_and_plain_ean():
     assert not info["is_gs1"] and info["lookup_codes"] == ["5998765432103"]
 
 
-def test_find_product_gtin_matches_ean13():
-    products = [{"id": 1, "barcode": "5998765432103"}, {"id": 2, "barcode": "ABC-1"}]
-    assert logic.find_product(products, ["05998765432103"])["id"] == 1
-    assert logic.find_product(products, ["abc-1"])["id"] == 2
-    assert logic.find_product(products, ["123"]) is None
+def test_gtin_matches_ean13(client):
+    a = client.post("/api/products", json={"name": "Egy", "barcode": "5998765432103"}).json()["id"]
+    b = client.post("/api/products", json={"name": "Kettő", "barcode": "ABC-1"}).json()["id"]
+    found = lambda code: (client.post("/api/parse-barcode", json={"code": code}).json()["product"] or {}).get("id")
+    assert (found("05998765432103"), found("abc-1"), found("123")) == (a, b, None)
 
 
 def test_label_lines():
@@ -161,11 +161,12 @@ def test_full_flow(client, tmp_path):
 
     prev = client.post("/api/thaw/preview", json={"product_id": pid}).json()
     assert prev["thaw_code"] == "4"
-    assert prev["label_lines"][0] == "#4 Csirkés wrap" and prev["label_lines"][2][:4] == "2026"
+    assert prev["label_lines"][0] == "#4 Csirkés wrap" and prev["label_lines"][2][:4] == prev["consume_until"][:4]
     # közben valaki más kiolvaszt, így a következő kód 5
     t0 = client.post("/api/thaw", json={"product_id": pid}).json()
     fog = prev["fog"]
-    t1 = client.post("/api/thaw", json={"product_id": pid, "factory_expiry": "2027-01-15", "quantity": 2,
+    exp = logic.now().date() + timedelta(days=60)         # a gyári lejárat jóval a számított határidő után van
+    t1 = client.post("/api/thaw", json={"product_id": pid, "factory_expiry": exp.isoformat(), "quantity": 2,
                                         "label_lines": ["#5 Csirkés wrap", "Fogyasztható / Consume by", fog],
                                         "preview_code": "5", "preview_fog": fog}).json()
     t2 = client.post("/api/thaw", json={"product_id": pid}).json()
@@ -193,7 +194,7 @@ def test_full_flow(client, tmp_path):
     assert ws["A4"].value == 6
     table = Document(docx).tables[0]
     assert len(table.rows) == 5 and table.rows[3].cells[0].text == "6"
-    assert table.rows[2].cells[2].text == "2027.01.15."
+    assert table.rows[2].cells[2].text == f"{exp:%Y.%m.%d.}"
 
     assert client.get("/api/export-xlsx").status_code == 200
     r = client.post("/api/documents/rebuild", json={"month": f"{now.year}-{now.month:02d}"}).json()
@@ -301,10 +302,11 @@ def test_edited_label_cannot_change_deadline(client):
 def test_edited_label_gyari_locked(client):
     pid = _prod(client)
     client.put("/api/settings", json={"values": {"label_template": "#{kod}\n{fog}\n{gyari}"}})
-    prev = client.post("/api/thaw/preview", json={"product_id": pid}).json()
-    r = client.post("/api/thaw", json={"product_id": pid, "factory_expiry": "2027-01-15", "preview_fog": prev["fog"],
-                                       "label_lines": ["#1", prev["fog"], "2030.01.01."]})
-    assert r.status_code == 400
+    exp = (logic.now().date() + timedelta(days=60)).isoformat()
+    prev = client.post("/api/thaw/preview", json={"product_id": pid, "factory_expiry": exp}).json()
+    r = client.post("/api/thaw", json={"product_id": pid, "factory_expiry": exp, "preview_code": prev["thaw_code"],
+                                       "preview_fog": prev["fog"], "label_lines": ["#1", prev["fog"], "2030.01.01."]})
+    assert r.status_code == 400 and "gyári lejárat nem módosítható" in r.json()["detail"]
 
 
 def test_stale_preview_returns_409(client):
@@ -781,7 +783,7 @@ def test_log_group_prefix_and_waste(client):
     p = [x for x in client.get("/api/products").json() if x["id"] == pid][0]
     assert p["log_group"] == "kolbasz" and p["log_prefix"] == "K"
     assert client.post("/api/products", json={"name": "Rossz", "log_group": "x"}).status_code == 422
-    lid = client.post("/api/thaw", json={"product_id": pid}).json()["log"]["id"]
+    lid = client.post("/api/thaw", json={"product_id": pid, "quantity": 3}).json()["log"]["id"]
     assert client.post(f"/api/logs/{lid}/waste", json={"waste_qty": 2}).json()["waste_qty"] == 2
     assert client.post("/api/logs/99999/waste", json={"waste_qty": 1}).status_code == 404
     assert client.post(f"/api/logs/{lid}/waste", json={"waste_qty": -1}).status_code == 422
@@ -889,11 +891,11 @@ def test_month_summary(client):
     l1 = client.post("/api/thaw", json={"product_id": a, "quantity": 2}).json()["log"]
     client.post("/api/thaw", json={"product_id": a}).json()
     l3 = client.post("/api/thaw", json={"product_id": b}).json()["log"]
-    client.post(f"/api/logs/{l1['id']}/waste", json={"waste_qty": 3})
+    client.post(f"/api/logs/{l1['id']}/waste", json={"waste_qty": 2})
     client.post(f"/api/logs/{l3['id']}/close", json={"status": "discarded"})
     m = datetime.now().strftime("%Y-%m")
     r = client.get("/api/summary", params={"month": m}).json()
-    assert r["events"] == 3 and r["labels"] == 4 and r["waste"] == 3 and r["discarded"] == 1 and r["open"] == 2
+    assert r["events"] == 3 and r["labels"] == 4 and r["waste"] == 2 and r["discarded"] == 1 and r["open"] == 2
     assert r["products"][0]["name"] == "Összesítő A" and r["products"][0]["events"] == 2
     assert client.get("/api/summary", params={"month": "2020-01"}).json()["events"] == 0
     assert client.get("/api/summary", params={"month": "x"}).status_code == 422
@@ -971,7 +973,8 @@ def test_undo_thaw_restores_seq_and_log(client):
     a = client.post("/api/thaw", json={"product_id": pid}).json()["log"]
     b = client.post("/api/thaw", json={"product_id": pid}).json()["log"]
     assert client.post(f"/api/logs/{b['id']}/undo").json()["ok"]
-    assert [l["id"] for l in client.get("/api/logs").json()] == [a["id"]]
+    assert [(l["id"], bool(l["voided_at"])) for l in client.get("/api/logs").json()] == [(b["id"], True), (a["id"], False)]
+    assert [l["id"] for l in client.get("/api/logs/active").json()] == [a["id"]]
     again = client.post("/api/thaw", json={"product_id": pid}).json()["log"]
     assert again["thaw_code"] == b["thaw_code"]          # a sorszám visszaállt
     # a régebbit visszavonva a számláló nem csúszik el (közben újabb született)
@@ -1029,3 +1032,259 @@ def test_expiry_dotmatrix_dots_lost():
     assert vision.parse_expiry("LOT : K1012\n1081127\n59951971000436", t) == "2027-11-08"
     assert vision.parse_expiry("FF/08.11.27", t) == "2027-11-08"
     assert vision.parse_expiry("5995197000436\n12480733", t) is None
+
+
+# ---------------------------------------------------------------- gyári lejárat korlátozza a határidőt
+
+def _at(monkeypatch, *args):
+    monkeypatch.setattr(logic, "now", lambda: datetime(*args, tzinfo=TZ))
+
+
+def test_factory_expiry_caps_deadline(client, monkeypatch):
+    _at(monkeypatch, 2026, 12, 23, 9, 0)                                   # kifli: 8 óra + 10 nap
+    pid = _prod(client)
+    free = client.post("/api/thaw/preview", json={"product_id": pid}).json()
+    assert free["fog"] == "2027.01.02. 17:00" and free["expiry_capped"] is False and free["expiry_error"] is None
+    late = client.post("/api/thaw/preview", json={"product_id": pid, "factory_expiry": "2027-03-01"}).json()
+    assert late["fog"] == free["fog"] and late["expiry_capped"] is False
+    prev = client.post("/api/thaw/preview", json={"product_id": pid, "factory_expiry": "2026-12-24"}).json()
+    assert prev["fog"] == "2026.12.24. 23:00" and prev["expiry_capped"] is True and prev["expiry_error"] is None
+    r = client.post("/api/thaw", json={"product_id": pid, "factory_expiry": "2026-12-24"}).json()
+    assert r["label_lines"][-1] == "2026.12.24. 23:00"
+    assert r["log"]["consume_until"].startswith("2026-12-24T23:59")
+    table = Document(documents.output_path("haccp_sablon", "docx", 2026, 12, documents.load_config())).tables[0]
+    assert table.rows[1].cells[5].text == "2026.12.24. 23:59"
+
+
+@pytest.mark.parametrize("now, expiry, msg", [
+    ((2026, 12, 23, 9, 0), "2020-01-01", "már elmúlt"),
+    ((2026, 12, 23, 9, 0), "2026-12-22", "már elmúlt"),
+    ((2026, 12, 23, 20, 0), "2026-12-23", "után olvadna ki"),              # 8 órás olvadás: csak másnap lenne kész
+])
+def test_expired_or_unusable_product_is_rejected(client, monkeypatch, now, expiry, msg):
+    _at(monkeypatch, *now)
+    pid = _prod(client)
+    prev = client.post("/api/thaw/preview", json={"product_id": pid, "factory_expiry": expiry})
+    assert prev.status_code == 200 and msg in prev.json()["expiry_error"]
+    r = client.post("/api/thaw", json={"product_id": pid, "factory_expiry": expiry})
+    assert r.status_code == 400 and msg in r.json()["detail"]
+    assert client.get("/api/logs").json() == []
+
+
+def test_factory_expiry_today_is_still_usable(client, monkeypatch):
+    _at(monkeypatch, 2026, 12, 23, 9, 0)
+    r = client.post("/api/thaw", json={"product_id": _prod(client), "factory_expiry": "2026-12-23"})
+    assert r.status_code == 201 and r.json()["label_lines"][-1] == "2026.12.23. 23:00"
+
+
+# ---------------------------------------------------------------- vonalkód és PIN nélkül felvett termék
+
+def test_barcode_cannot_be_taken_over_without_pin(client):
+    client.put("/api/settings", json={"values": {"admin_pin": "1234"}})
+    real = client.post("/api/products", json={"name": "Wrap A", "barcode": "5995197000436 8594010436918"}, headers=PIN_H).json()
+    for code in ("5995197000436", "8594010436918 111222", "05995197000436"):
+        r = client.post("/api/products", json={"name": "Hamis", "barcode": code, "sort_order": -1, "shelf_life_days": 730})
+        assert r.status_code == 409 and "Wrap A" in r.json()["detail"], code
+    assert "Hamis" not in {p["name"] for p in client.get("/api/products").json()}      # félkész termék sem marad
+    assert client.post("/api/parse-barcode", json={"code": "5995197000436"}).json()["product"]["id"] == real["id"]
+
+
+def test_product_without_pin_waits_for_approval(client):
+    client.put("/api/settings", json={"values": {"admin_pin": "1234"}})
+    p = client.post("/api/products", json={"name": "Új wrap", "barcode": "4006381333931", "sort_order": -5, "log_prefix": "K"}).json()
+    assert p["approved"] is False and p["log_prefix"] is None
+    assert p["sort_order"] == max(x["sort_order"] for x in client.get("/api/products").json())
+    assert client.post("/api/thaw", json={"product_id": p["id"]}).status_code == 201       # a munka nem áll meg
+    ok = client.put(f"/api/products/{p['id']}", json={"name": "Új wrap", "barcode": "4006381333931"}, headers=PIN_H).json()
+    assert ok["approved"] is True
+    assert any("jóváhagyva" in a["detail"] for a in client.get("/api/audit").json())
+
+
+def test_barcode_is_free_after_edit_or_delete(client):
+    a = client.post("/api/products", json={"name": "A", "barcode": "4006381333931"}).json()["id"]
+    b = client.post("/api/products", json={"name": "B"}).json()["id"]
+    assert client.put(f"/api/products/{b}", json={"name": "B", "barcode": "4006381333931"}).status_code == 409
+    assert client.put(f"/api/products/{a}", json={"name": "A", "barcode": "4006381333931 04006381333931"}).status_code == 200
+    assert client.put(f"/api/products/{a}", json={"name": "A"}).status_code == 200
+    assert client.put(f"/api/products/{b}", json={"name": "B", "barcode": "4006381333931"}).status_code == 200
+    assert client.delete(f"/api/products/{b}").status_code == 200
+    assert client.post("/api/parse-barcode", json={"code": "4006381333931"}).json()["product"] is None
+
+
+def test_old_barcode_conflict_goes_to_the_older_product(client):
+    a = client.post("/api/products", json={"name": "Régi", "barcode": "4006381333931 111222"}).json()["id"]
+    with db.get_conn() as conn:                                            # a régi verzióban ez még bekerülhetett
+        conn.execute("INSERT INTO products(name, barcode, sort_order) VALUES ('Eltérítő', '4006381333931', -1)")
+    db.init_db()
+    assert client.post("/api/parse-barcode", json={"code": "4006381333931"}).json()["product"]["id"] == a
+
+
+# ---------------------------------------------------------------- nyomon követhető napló
+
+def _month_doc(tmp_path, fmt="docx"):
+    now = logic.now()
+    return tmp_path / "output" / f"haccp_{now.year}_{now.month:02d}.{fmt}"
+
+
+def test_undo_leaves_a_trace(client, tmp_path):
+    pid = _wrap(client)["id"]
+    client.post("/api/thaw", json={"product_id": pid})
+    b = client.post("/api/thaw", json={"product_id": pid}).json()["log"]
+    assert client.post(f"/api/logs/{b['id']}/undo").json()["documents"]["errors"] == []
+    names = [r.cells[1].text for r in Document(_month_doc(tmp_path)).tables[0].rows[1:]]
+    assert len(names) == 2 and names[0] == "Wrap" and names[1].startswith("Wrap – VISSZAVONVA")
+    assert load_workbook(_month_doc(tmp_path, "xlsx")).worksheets[0]["B3"].value.startswith("Wrap – VISSZAVONVA")
+    assert "visszavonva" in client.get("/api/audit").json()[0]["detail"]
+    assert client.get("/api/summary", params={"month": f"{logic.now():%Y-%m}"}).json()["events"] == 1
+    assert client.get("/api/logs/recent").json()[0]["count"] == 1
+    for path, body in (("undo", None), ("close", {"status": "used"}), ("waste", {"waste_qty": 1}), ("reopen", None)):
+        assert client.post(f"/api/logs/{b['id']}/{path}", json=body).status_code == 409
+
+
+def test_audit_log_is_append_only(client):
+    import sqlite3
+    log = client.post("/api/thaw", json={"product_id": _wrap(client)["id"], "quantity": 3}).json()["log"]
+    client.post(f"/api/logs/{log['id']}/waste", json={"waste_qty": 2})
+    client.post(f"/api/logs/{log['id']}/waste", json={"waste_qty": 2})                     # változás nélkül nincs új bejegyzés
+    client.post(f"/api/logs/{log['id']}/close", json={"status": "discarded"})
+    client.post(f"/api/logs/{log['id']}/reopen")
+    rows = client.get("/api/audit").json()
+    assert [r["action"] for r in rows] == ["reopen", "close", "waste"] and "– → 2 db" in rows[2]["detail"]
+    with db.get_conn() as conn:
+        for sql in ("DELETE FROM audit_log", "UPDATE audit_log SET detail = ''"):
+            with pytest.raises(sqlite3.DatabaseError):
+                conn.execute(sql)
+        assert conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0] == 3
+
+
+def test_waste_cannot_exceed_quantity(client):
+    log = client.post("/api/thaw", json={"product_id": _wrap(client)["id"], "quantity": 2}).json()["log"]
+    r = client.post(f"/api/logs/{log['id']}/waste", json={"waste_qty": 3})
+    assert r.status_code == 400 and "2 db" in r.json()["detail"]
+    assert client.post(f"/api/logs/{log['id']}/waste", json={"waste_qty": 2}).status_code == 200
+
+
+def test_expired_item_needs_confirmation_to_close_as_used(client, monkeypatch):
+    _at(monkeypatch, 2026, 12, 20, 9, 0)
+    ids = [client.post("/api/thaw", json={"product_id": _wrap(client)["id"]}).json()["log"]["id"] for _ in range(2)]
+    _at(monkeypatch, 2026, 12, 23, 9, 0)                                   # 4 óra + 48 óra után
+    assert client.post(f"/api/logs/{ids[0]}/close", json={"status": "used"}).status_code == 409
+    assert client.post(f"/api/logs/{ids[0]}/close", json={"status": "used", "used_in_time": True}).json()["status"] == "used"
+    assert "lejárat után rögzítve" in client.get("/api/audit").json()[0]["detail"]
+    assert client.post(f"/api/logs/{ids[1]}/close", json={"status": "discarded"}).json()["status"] == "discarded"
+
+
+# ---------------------------------------------------------------- havi fájlok: mindent vagy semmit
+
+def _files(tmp_path):
+    return {f.name: f.read_bytes() for f in (tmp_path / "output").iterdir() if f.is_file()}
+
+
+@pytest.mark.parametrize("where", ["open", "replace"])
+def test_locked_file_never_loses_rows(client, tmp_path, monkeypatch, where):
+    """Nyitott Excel mellett a visszavonás semmit nem ír át, a következő kiolvasztás pedig pótolja."""
+    pid = _wrap(client)["id"]
+    logs = [client.post("/api/thaw", json={"product_id": pid}).json()["log"] for _ in range(4)]
+    before = _files(tmp_path)
+    with monkeypatch.context() as m:
+        if where == "open":
+            def check(path):
+                if path.suffix == ".xlsx":
+                    raise PermissionError("nyitva")
+            m.setattr(documents, "_check_not_open", check)
+        else:                                                              # csak a csere közben derül ki
+            real = documents.os.replace
+
+            def replace(src, dst):
+                if str(dst).endswith(".xlsx"):
+                    raise PermissionError(13, "nyitva", str(src), None, str(dst))
+                return real(src, dst)
+            m.setattr(documents.os, "replace", replace)
+        r = client.post(f"/api/logs/{logs[3]['id']}/undo").json()
+        assert "haccp" in r["documents"]["errors"][0] and "nyitva" in r["documents"]["errors"][0]
+        assert _files(tmp_path) == before                                  # a Word-fájl is érintetlen
+        assert [p for p in (tmp_path / "output").iterdir() if p.name.startswith(".rebuild_")] == []
+    client.post("/api/thaw", json={"product_id": pid})
+    names = [row.cells[1].text for row in Document(_month_doc(tmp_path)).tables[0].rows[1:]]
+    ws = load_workbook(_month_doc(tmp_path, "xlsx")).worksheets[0]
+    assert len(names) == 5 and [n.startswith("Wrap – VISSZAVONVA") for n in names] == [False, False, False, True, False]
+    assert [ws[f"B{r}"].value for r in range(2, 8)] == names + [None]
+
+
+def test_missing_month_file_is_rebuilt_with_all_rows(client, tmp_path):
+    pid = _wrap(client)["id"]
+    for _ in range(3):
+        client.post("/api/thaw", json={"product_id": pid})
+    _month_doc(tmp_path).unlink()
+    client.post("/api/thaw", json={"product_id": pid})
+    assert len(Document(_month_doc(tmp_path)).tables[0].rows) == 5
+    assert load_workbook(_month_doc(tmp_path, "xlsx")).worksheets[0]["A5"].value == 4
+
+
+def test_rebuild_backups_are_never_overwritten(client, tmp_path):
+    client.post("/api/thaw", json={"product_id": _wrap(client)["id"]})
+    for _ in range(3):
+        assert client.post("/api/documents/rebuild", json={"month": f"{logic.now():%Y-%m}"}).json()["errors"] == []
+    assert len(list((tmp_path / "output" / "backup").glob("haccp_*.docx"))) == 3
+
+
+# ---------------------------------------------------------------- javítás megjegyzéssel, a Word-napló kivonat
+
+def test_note_reaches_documents_and_needs_pin(client, tmp_path):
+    client.put("/api/settings", json={"values": {"admin_pin": "1234"}})
+    log = client.post("/api/thaw", json={"product_id": _wrap(client)["id"]}).json()["log"]
+    url = f"/api/logs/{log['id']}/note"
+    assert client.post(url, json={"note": "x"}).status_code == 401
+    r = client.post(url, json={"note": " Gyári lejárat\nhelyesen 12.30. "}, headers=PIN_H).json()
+    assert r["log"]["note"] == "Gyári lejárat helyesen 12.30." and r["documents"]["errors"] == []
+    cell = lambda: Document(_month_doc(tmp_path)).tables[0].rows[1].cells[1].text
+    assert cell() == "Wrap – Gyári lejárat helyesen 12.30."
+    assert client.get("/api/logs").json()[0]["note"] == "Gyári lejárat helyesen 12.30."
+    assert client.post(url, json={"note": "a" * 201}, headers=PIN_H).status_code == 422
+    client.post(url, json={"note": ""}, headers=PIN_H)
+    assert cell() == "Wrap"
+    assert [a["actor"] for a in client.get("/api/audit").json()] == ["vezető", "vezető"]
+
+
+def test_note_column_in_template(client, tmp_path, monkeypatch):
+    cfg = documents.load_config()
+    cfg["columns"] = ["thaw_code", "product_name", "quantity", "note"]
+    monkeypatch.setattr(documents, "load_config", lambda: cfg)
+    log = client.post("/api/thaw", json={"product_id": _wrap(client)["id"], "quantity": 2}).json()["log"]
+    client.post(f"/api/logs/{log['id']}/undo")
+    cells = [c.text for c in Document(_month_doc(tmp_path)).tables[0].rows[1].cells]
+    assert cells[:3] == ["1", "Wrap", ""] and cells[3].startswith("VISSZAVONVA")
+
+
+def test_monthly_word_table_is_read_only_but_header_text_survives(client, tmp_path):
+    pid = _wrap(client)["id"]
+    client.post("/api/thaw", json={"product_id": pid})
+    b = client.post("/api/thaw", json={"product_id": pid}).json()["log"]
+    name = _month_doc(tmp_path).name
+    doc = client.get(f"/api/word/log/{name}").json()
+    table = next(x for x in doc["blocks"] if x["t"] == "table")
+    table["rows"][1]["cells"][1] = "Átírt név"
+    r = client.put(f"/api/word/log/{name}", json={"rev": doc["rev"], "blocks": doc["blocks"]})
+    assert r.status_code == 400 and "megjegyzést" in r.json()["detail"]
+    doc = client.get(f"/api/word/log/{name}").json()
+    i = next(i for i, x in enumerate(doc["blocks"]) if x["t"] == "p" and x["text"].startswith("Egység"))
+    doc["blocks"][i]["text"] = "Egység: 12-es kút   Hónap: december"
+    assert client.put(f"/api/word/log/{name}", json={"rev": doc["rev"], "blocks": doc["blocks"]}).status_code == 200
+    client.post(f"/api/logs/{b['id']}/undo")                               # automatikus újraépítés: a szöveg marad
+    now = client.get(f"/api/word/log/{name}").json()["blocks"]
+    assert now[i]["text"] == "Egység: 12-es kút   Hónap: december"
+    assert len(next(x for x in now if x["t"] == "table")["rows"]) == 3
+    client.post("/api/documents/rebuild", json={"month": f"{logic.now():%Y-%m}"})           # kézi: tiszta sablon
+    assert client.get(f"/api/word/log/{name}").json()["blocks"][i]["text"].startswith("Egység: ____")
+
+
+def test_parallel_thaw_and_rebuild_keep_every_row_once(client, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    pid = _wrap(client)["id"]
+    month = f"{logic.now():%Y-%m}"
+    with ThreadPoolExecutor(8) as ex:
+        jobs = [ex.submit(client.post, "/api/thaw", json={"product_id": pid}) if i % 3 else
+                ex.submit(client.post, "/api/documents/rebuild", json={"month": month}) for i in range(18)]
+        assert {j.result().status_code for j in jobs} <= {200, 201}
+    codes = [r.cells[0].text for r in Document(_month_doc(tmp_path)).tables[0].rows[1:]]
+    assert sorted(map(int, codes)) == list(range(1, 13))

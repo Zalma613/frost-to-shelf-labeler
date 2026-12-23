@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
 from . import a4, db, documents, logic, netinfo, printer, vision, wordedit
-from .db import BASE_DIR, RESOURCE_DIR, DATA_DIR, get_conn, get_settings, init_db, row_to_log, row_to_product
+from .db import BASE_DIR, RESOURCE_DIR, DATA_DIR, audit, get_conn, get_settings, init_db, row_to_log, row_to_product, tx
 
 @asynccontextmanager
 async def lifespan(_app):
@@ -95,7 +95,8 @@ def _decorate(conn, products: list[dict]) -> list[dict]:
     when = logic.now()
     since = (when - timedelta(days=FAVORITE_DAYS)).isoformat()
     uses = {r["product_id"]: r["n"] for r in conn.execute(
-        "SELECT product_id, COUNT(*) AS n FROM thaw_logs WHERE product_id IS NOT NULL AND removed_at >= ? GROUP BY product_id",
+        "SELECT product_id, COUNT(*) AS n FROM thaw_logs WHERE product_id IS NOT NULL AND voided_at IS NULL AND removed_at >= ?"
+        " GROUP BY product_id",
         (since,))}
     for p in products:
         p["seq_next"] = _seq_from_row(p, mode, when)
@@ -201,6 +202,7 @@ class BarcodeIn(BaseModel):
 
 class PreviewIn(BaseModel):
     product_id: int
+    factory_expiry: Optional[date] = None
 
 
 class ThawIn(BaseModel):
@@ -248,32 +250,61 @@ def list_products(quick: bool = False):
     return [p for p in items if p["is_quick_button"]] if quick else items
 
 
-def _save_product(conn, data: ProductIn, pid: Optional[int] = None) -> dict:
+# A módosítási naplóban szereplő termékadatok (ezek hatnak a határidőre és a beolvasásra)
+AUDITED_PRODUCT_FIELDS = {
+    "name": "név", "barcode": "vonalkód", "thaw_hours": "kiolvadás (óra)", "shelf_life_days": "fogyasztható (nap)",
+    "shelf_life_hours": "fogyasztható (óra)", "shelf_life_base": "számítás alapja",
+    "require_factory_expiry": "kötelező gyári lejárat", "custom_label_text": "matricaszöveg",
+}
+
+
+def _show_field(key: str, v) -> str:
+    if key == "shelf_life_base":
+        return "a kivételtől" if v == "removed" else "a kiolvadástól"
+    if isinstance(v, bool):
+        return "igen" if v else "nem"
+    return "–" if v in (None, "") else f"{v:g}" if isinstance(v, float) else str(v)
+
+
+def _save_product(conn, data: ProductIn, pid: Optional[int] = None, *, admin: bool = True, client: str = "?") -> dict:
+    """Vezetői mentés egyben jóvá is hagyja a terméket; a PIN nélkül felvett termék jóváhagyásra vár."""
     _no_date_in_name(data.name); _no_date_in_name(data.category)
     _no_date_in_template(data.custom_label_text)
-    vals = data.model_dump()
+    actor = "vezető" if admin else "pult"
+    vals = {**data.model_dump(), "approved": int(admin)}
     seq_next = vals.pop("seq_next", None)
     expected = vals.pop("seq_next_expected", None)
-    if seq_next and pid is not None and seq_next != _next_seq(conn, pid, logic.now()):
-        cur_next = _next_seq(conn, pid, logic.now())
-        if expected is None or expected != cur_next:
-            raise HTTPException(409, f"Közben új kiolvasztás történt, a sorszám már #{cur_next}. Ellenőrizd és mentsd újra.")
-    cols = list(vals.keys())
     try:
-        if pid is None:
-            cols.append("created_at"); vals["created_at"] = logic.now().isoformat()      # helyi idő (nem UTC)
-            cur = conn.execute(
-                f"INSERT INTO products({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
-                [vals[c] for c in cols])
-            pid = cur.lastrowid
-        else:
-            _get_product(conn, pid)
-            conn.execute(f"UPDATE products SET {','.join(c + '=?' for c in cols)} WHERE id=?",
-                         [vals[c] for c in cols] + [pid])
+        with tx(conn):
+            if seq_next and pid is not None and seq_next != _next_seq(conn, pid, logic.now()):
+                cur_next = _next_seq(conn, pid, logic.now())
+                if expected is None or expected != cur_next:
+                    raise HTTPException(409, f"Közben új kiolvasztás történt, a sorszám már #{cur_next}. Ellenőrizd és mentsd újra.")
+            if pid is None:
+                vals["created_at"] = logic.now().isoformat()      # helyi idő (nem UTC)
+                if not admin:                                     # a lista végére kerül, a meglévők sorrendjét nem érinti
+                    vals["sort_order"] = conn.execute("SELECT COALESCE(MAX(sort_order), 0) + 1 FROM products").fetchone()[0]
+                cols = list(vals)
+                pid = conn.execute(f"INSERT INTO products({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
+                                   [vals[c] for c in cols]).lastrowid
+                audit(conn, "product_create", f"{data.name}: új termék{'' if admin else ', jóváhagyásra vár'}",
+                      actor=actor, client=client, product_id=pid)
+            else:
+                old = _get_product(conn, pid)
+                conn.execute(f"UPDATE products SET {','.join(c + '=?' for c in vals)} WHERE id=?", [*vals.values(), pid])
+                changes = [f"{label}: {_show_field(k, old[k])} → {_show_field(k, vals[k])}"
+                           for k, label in AUDITED_PRODUCT_FIELDS.items() if old[k] != vals[k]]
+                if not old["approved"]:
+                    changes.append("jóváhagyva")
+                if changes:
+                    audit(conn, "product_update", f"{old['name']}: {'; '.join(changes)}", actor=actor, client=client, product_id=pid)
+            db.set_barcodes(conn, pid, data.barcode)
+            if seq_next and seq_next != _next_seq(conn, pid, logic.now()):
+                _store_seq(conn, pid, seq_next - 1, logic.now())
+    except db.BarcodeTaken as exc:
+        raise HTTPException(409, str(exc))
     except sqlite3.IntegrityError:
         raise HTTPException(409, "Ez a vonalkód már egy másik termékhez tartozik.")
-    if seq_next and seq_next != _next_seq(conn, pid, logic.now()):
-        _store_seq(conn, pid, seq_next - 1, logic.now())
     return _get_product(conn, pid)
 
 
@@ -289,23 +320,24 @@ def create_product(data: ProductIn, request: Request, x_admin_pin: Optional[str]
         if not is_admin:
             if s.get("allow_learning_without_pin") != "1":
                 require_admin(request, x_admin_pin)
-            # PIN nélkül csak az alapadatok vehetők fel: sorszám, saját matricaszöveg és sablon marad az alapértelmezett
-            data = data.model_copy(update={"seq_next": None, "seq_next_expected": None,
-                                           "custom_label_text": None, "template_name": None})
-        return _save_product(conn, data)
+            # PIN nélkül csak az alapadatok vehetők fel: minden más az alapértelmezett marad
+            data = data.model_copy(update={"seq_next": None, "seq_next_expected": None, "custom_label_text": None,
+                                           "template_name": None, "log_group": None, "log_prefix": None})
+        return _save_product(conn, data, admin=is_admin, client=_client_ip(request))
 
 
 @app.put("/api/products/{pid}", dependencies=[Depends(require_admin)])
-def update_product(pid: int, data: ProductIn):
+def update_product(pid: int, data: ProductIn, request: Request):
     with get_conn() as conn:
-        return _save_product(conn, data, pid)
+        return _save_product(conn, data, pid, client=_client_ip(request))
 
 
 @app.delete("/api/products/{pid}", dependencies=[Depends(require_admin)])
-def delete_product(pid: int):
-    with get_conn() as conn:
-        _get_product(conn, pid)
+def delete_product(pid: int, request: Request):
+    with get_conn() as conn, tx(conn):
+        p = _get_product(conn, pid)
         conn.execute("DELETE FROM products WHERE id = ?", (pid,))
+        audit(conn, "product_delete", f"{p['name']}: termék törölve", actor="vezető", client=_client_ip(request), product_id=pid)
     return {"ok": True}
 
 
@@ -317,7 +349,8 @@ def delete_product(pid: int):
 def parse_barcode(data: BarcodeIn):
     info = logic.analyze_barcode(data.code)
     with get_conn() as conn:
-        product = logic.find_product(_all_products(conn), info["lookup_codes"])
+        pid = db.product_id_by_barcode(conn, info["lookup_codes"])
+        product = _get_product(conn, pid) if pid else None
     return {
         "raw": data.code,
         "code": info["gtin"] or info["lookup_codes"][0],
@@ -330,33 +363,48 @@ def parse_barcode(data: BarcodeIn):
     }
 
 
-def _timed(conn, p: dict):
+def _timed(conn, p: dict, factory_expiry: Optional[date] = None):
     """Kivétel most + a valódi idők (ezek kerülnek a naplóba) + a matricán szereplő, kerekített idők."""
     removed = logic.now()
-    thawed, consume = logic.compute_times(p, removed)
+    thawed, consume = logic.compute_times(p, removed, factory_expiry)
     mode = get_settings(conn).get("time_rounding") or "safe"
     l_thawed, l_consume = logic.label_times(thawed, consume, mode)
     return removed, thawed, consume, l_thawed, l_consume
+
+
+def _expiry_check(p: dict, removed: datetime, l_thawed: datetime, l_consume: datetime,
+                  factory_expiry: Optional[date]) -> tuple[bool, Optional[str]]:
+    """(a gyári lejárat rövidíti-e a határidőt, hibaüzenet ha emiatt a termék már nem vehető ki)."""
+    if not factory_expiry or logic.compute_times(p, removed)[1] <= logic.factory_deadline(factory_expiry):
+        return False, None
+    day = factory_expiry.strftime(logic.DATE_FMT)
+    if factory_expiry < removed.date():
+        return True, f"A gyári lejárat ({day}) már elmúlt, ez a termék nem vehető ki."
+    if l_consume <= l_thawed:
+        return True, f"A termék csak a gyári lejárat ({day}) után olvadna ki, ezért már nem vehető ki."
+    return True, None
 
 
 def _template_for(conn, p: dict) -> str:
     return p.get("custom_label_text") or get_settings(conn).get("label_template") or logic.DEFAULT_LABEL_TEMPLATE
 
 
-def _preview(conn, p: dict) -> dict:
-    removed, thawed, consume, l_thawed, l_consume = _timed(conn, p)
+def _preview(conn, p: dict, factory_expiry: Optional[date] = None) -> dict:
+    removed, thawed, consume, l_thawed, l_consume = _timed(conn, p, factory_expiry)
+    capped, error = _expiry_check(p, removed, l_thawed, l_consume, factory_expiry)
     rec = {"thaw_code": str(p["seq_next"]), "product_name": p["name"], "category": p["category"],
            "removed_at": removed.isoformat(), "thawed_at": thawed.isoformat(),
            "consume_until": consume.isoformat(), "label_thawed_at": l_thawed.isoformat(),
-           "label_consume_until": l_consume.isoformat(), "quantity": 1}
-    return {**rec, "fog": logic.label_fields(rec)["fog"],
+           "label_consume_until": l_consume.isoformat(), "quantity": 1,
+           "factory_expiry": factory_expiry.isoformat() if factory_expiry else None}
+    return {**rec, "expiry_capped": capped, "expiry_error": error, "fog": logic.label_fields(rec)["fog"],
             "label_lines": logic.build_label_lines(rec, _template_for(conn, p)), "product": p}
 
 
 @app.post("/api/thaw/preview")
 def thaw_preview(data: PreviewIn):
     with get_conn() as conn:
-        return _preview(conn, _get_product(conn, data.product_id))
+        return _preview(conn, _get_product(conn, data.product_id), data.factory_expiry)
 
 
 class _Stale(Exception):
@@ -365,11 +413,20 @@ class _Stale(Exception):
 
 @app.post("/api/thaw", status_code=201)
 def thaw(data: ThawIn):
+    # a rögzítés és a naplófájl írása egy zár alatt: közben futó újraépítés ne hagyja ki és ne duplázza a sort
+    with documents._lock:
+        return _thaw(data)
+
+
+def _thaw(data: ThawIn):
     with get_conn() as conn:
         p = _get_product(conn, data.product_id)
         if p["require_factory_expiry"] and not data.factory_expiry:
             raise HTTPException(400, "Ennél a terméknél kötelező megadni a gyári lejáratot.")
-        removed, thawed, consume, l_thawed, l_consume = _timed(conn, p)
+        removed, thawed, consume, l_thawed, l_consume = _timed(conn, p, data.factory_expiry)
+        _, expiry_error = _expiry_check(p, removed, l_thawed, l_consume, data.factory_expiry)
+        if expiry_error:
+            raise HTTPException(400, expiry_error)
         _no_date_in_name((data.name_override or "").strip())
         name = (data.name_override or "").strip() or p["name"]
         conn.execute("BEGIN IMMEDIATE")
@@ -421,17 +478,22 @@ def thaw(data: ThawIn):
             conn.execute("COMMIT")
         except _Stale:
             conn.execute("ROLLBACK")
-            fresh = _preview(conn, _get_product(conn, data.product_id))
+            fresh = _preview(conn, _get_product(conn, data.product_id), data.factory_expiry)
             return JSONResponse(status_code=409, content={
                 "detail": "Közben változott a sorszám vagy az idő, nézd át újra a matricát.", "preview": fresh})
         except Exception:
             conn.execute("ROLLBACK")
             raise
         log = row_to_log(conn.execute("SELECT * FROM thaw_logs WHERE id = ?", (cur.lastrowid,)).fetchone())
-    doc_result = documents.append_record(log)
-    _track_pending(log["id"], doc_result)
-    if not doc_result["errors"]:
-        flush_pending()
+        others = conn.execute("SELECT 1 FROM thaw_logs WHERE removed_at LIKE ? AND id != ? LIMIT 1",
+                              (f"{log['removed_at'][:7]}-%", log["id"])).fetchone()
+    if others and documents.missing_month_file(log):       # eltűnt havi fájl: a korábbi sorok is kerüljenek vissza
+        doc_result = _rebuild_docs(log["removed_at"][:7], pending_id=log["id"])
+    else:
+        doc_result = documents.append_record(log)
+        _track_pending(log["id"], doc_result)
+        if not doc_result["errors"]:
+            flush_pending()
     return {"log": log, "label_lines": lines, "documents": doc_result}
 
 
@@ -443,19 +505,28 @@ def _track_pending(log_id: int, result: dict) -> None:
                      (1 if failed else 0, ",".join(failed) or None, log_id))
 
 
+def _rebuild_docs(ym: str, *, keep_text: bool = True, pending_id: Optional[int] = None) -> dict:
+    """A hónap (ÉÉÉÉ-HH) naplófájljai az adatbázisból. Siker: nincs több pótolandó sor.
+    Hiba: a régi fájlok maradnak, és a pending_id sor megjelölése miatt a következő kiolvasztás újra megpróbálja."""
+    with documents._lock:                                  # az olvasás és az írás közé nem férkőzhet új rögzítés
+        with get_conn() as conn:
+            rows = conn.execute("SELECT * FROM thaw_logs WHERE removed_at LIKE ? ORDER BY removed_at, id", (f"{ym}-%",)).fetchall()
+        result = documents.rebuild_month(int(ym[:4]), int(ym[5:7]), [row_to_log(r) for r in rows], keep_text)
+        if not result["errors"]:
+            with get_conn() as conn:
+                conn.execute("UPDATE thaw_logs SET doc_pending = 0, doc_pending_fmts = NULL WHERE removed_at LIKE ?", (f"{ym}-%",))
+        elif pending_id is not None:
+            _track_pending(pending_id, result)
+    return result
+
+
 def flush_pending() -> None:
-    """Pótolja a korábban nem sikerült Word/Excel sorokat. A hónap fájljait az adatbázisból építi újra,
+    """Pótolja a korábban nem sikerült Word/Excel módosításokat. A hónap fájljait az adatbázisból építi újra,
     így a napló időrendben marad. Ha a fájl nyitva van, a sorok függőben maradnak."""
     with get_conn() as conn:
         months = sorted({r["removed_at"][:7] for r in conn.execute("SELECT removed_at FROM thaw_logs WHERE doc_pending = 1")})
     for ym in months:
-        y, m = int(ym[:4]), int(ym[5:7])
-        with get_conn() as conn:
-            rows = conn.execute("SELECT * FROM thaw_logs WHERE removed_at LIKE ? ORDER BY removed_at, id", (f"{ym}-%",)).fetchall()
-        result = documents.rebuild_month(y, m, [row_to_log(r) for r in rows])
-        if not result["errors"]:
-            with get_conn() as conn:
-                conn.execute("UPDATE thaw_logs SET doc_pending = 0, doc_pending_fmts = NULL WHERE removed_at LIKE ?", (f"{ym}-%",))
+        _rebuild_docs(ym)
 
 
 @app.get("/api/logs/today")
@@ -473,7 +544,8 @@ def logs_recent(days: int = Query(2, ge=1, le=14)):
     (a „ugyanazt veszem ki, mint tegnap” gombokhoz)."""
     since = (logic.now() - timedelta(days=days)).isoformat()
     with get_conn() as conn:
-        rows = conn.execute("SELECT * FROM thaw_logs WHERE removed_at >= ? AND product_id IS NOT NULL ORDER BY id DESC",
+        rows = conn.execute("SELECT * FROM thaw_logs WHERE removed_at >= ? AND product_id IS NOT NULL AND voided_at IS NULL"
+                            " ORDER BY id DESC",
                             (since,)).fetchall()
         existing = {r["id"] for r in conn.execute("SELECT id FROM products")}
     out: dict[tuple[int, int], dict] = {}
@@ -490,77 +562,121 @@ def logs_recent(days: int = Query(2, ge=1, le=14)):
 UNDO_WINDOW_MIN = 10
 
 
+def _log_row(conn, log_id: int) -> dict:
+    """Élő (nem visszavont) naplósor módosításhoz."""
+    row = conn.execute("SELECT * FROM thaw_logs WHERE id = ?", (log_id,)).fetchone()
+    if not row:
+        raise HTTPException(404, "A bejegyzés nem található.")
+    if row["voided_at"]:
+        raise HTTPException(409, "Ez a tétel már vissza van vonva.")
+    return row_to_log(row)
+
+
+def _title(log: dict) -> str:
+    return f"{log['product_name']} #{log['thaw_code']}"
+
+
 @app.post("/api/logs/{log_id}/undo")
-def undo_log(log_id: int):
-    """Az elrontott rögzítés visszavonása: a sor törlődik, a sorszám visszaáll (ha közben nem lett újabb),
-    a havi Word/Excel napló az adatbázisból újraépül. Csak frissen rögzített tételre."""
-    with get_conn() as conn:
-        row = conn.execute("SELECT * FROM thaw_logs WHERE id = ?", (log_id,)).fetchone()
-        if not row:
-            raise HTTPException(404, "A bejegyzés nem található.")
+def undo_log(log_id: int, request: Request):
+    """Az elrontott rögzítés visszavonása: a sor „visszavonva” jelöléssel megmarad (adatbázis, Napló fül, Word/Excel),
+    a sorszám visszaáll (ha közben nem lett újabb). Csak frissen rögzített tételre."""
+    with get_conn() as conn, tx(conn):
+        log = _log_row(conn, log_id)
         try:
-            too_old = logic.now() - datetime.fromisoformat(row["created_at"]) > timedelta(minutes=UNDO_WINDOW_MIN)
+            too_old = logic.now() - datetime.fromisoformat(log["created_at"]) > timedelta(minutes=UNDO_WINDOW_MIN)
         except (TypeError, ValueError):
             too_old = True
         if too_old:
             raise HTTPException(409, "Ez a tétel már nem vonható vissza.")
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            conn.execute("DELETE FROM thaw_logs WHERE id = ?", (log_id,))
-            pid = row["product_id"]
-            if pid is not None and str(row["thaw_code"]).isdigit():
-                p = conn.execute("SELECT seq_last FROM products WHERE id = ?", (pid,)).fetchone()
-                if p and int(p["seq_last"] or 0) == int(row["thaw_code"]) and int(row["thaw_code"]) > 0:
-                    conn.execute("UPDATE products SET seq_last = ? WHERE id = ?", (int(row["thaw_code"]) - 1, pid))
-            conn.execute("COMMIT")
-        except Exception:
-            conn.execute("ROLLBACK")
-            raise
-    ym = row["removed_at"][:7]
-    y, m = int(ym[:4]), int(ym[5:7])
-    with get_conn() as conn:
-        rest = conn.execute("SELECT * FROM thaw_logs WHERE removed_at LIKE ? ORDER BY removed_at, id", (f"{ym}-%",)).fetchall()
-    result = documents.rebuild_month(y, m, [row_to_log(r) for r in rest])
-    if not result["errors"]:
-        with get_conn() as conn:
-            conn.execute("UPDATE thaw_logs SET doc_pending = 0, doc_pending_fmts = NULL WHERE removed_at LIKE ?", (f"{ym}-%",))
-    return {"ok": True, "documents": result}
+        conn.execute("UPDATE thaw_logs SET voided_at = ? WHERE id = ?", (logic.now().isoformat(), log_id))
+        pid = log["product_id"]
+        if pid is not None and str(log["thaw_code"]).isdigit():
+            p = conn.execute("SELECT seq_last FROM products WHERE id = ?", (pid,)).fetchone()
+            if p and int(p["seq_last"] or 0) == int(log["thaw_code"]) and int(log["thaw_code"]) > 0:
+                conn.execute("UPDATE products SET seq_last = ? WHERE id = ?", (int(log["thaw_code"]) - 1, pid))
+        audit(conn, "undo", f"{_title(log)}: rögzítés visszavonva", client=_client_ip(request), log_id=log_id)
+    return {"ok": True, "documents": _rebuild_docs(log["removed_at"][:7], pending_id=log_id)}
+
+
+STATUS_TEXT = {"used": "elfogyott", "discarded": "kidobva", "open": "a pulton"}
 
 
 @app.post("/api/logs/{log_id}/reopen")
-def reopen_log(log_id: int):
+def reopen_log(log_id: int, request: Request):
     """Az „Elfogyott” / „Kidobva” lezárás visszavonása: a tétel újra a pulton van."""
-    with get_conn() as conn:
-        row = conn.execute("SELECT status FROM thaw_logs WHERE id = ?", (log_id,)).fetchone()
-        if not row:
-            raise HTTPException(404, "A bejegyzés nem található.")
-        conn.execute("UPDATE thaw_logs SET status = 'open', closed_at = NULL WHERE id = ?", (log_id,))
-        return row_to_log(conn.execute("SELECT * FROM thaw_logs WHERE id = ?", (log_id,)).fetchone())
+    with get_conn() as conn, tx(conn):
+        log = _log_row(conn, log_id)
+        if log["status"] != "open":
+            conn.execute("UPDATE thaw_logs SET status = 'open', closed_at = NULL WHERE id = ?", (log_id,))
+            audit(conn, "reopen", f"{_title(log)}: „{STATUS_TEXT[log['status']]}” visszavonva, újra a pulton",
+                  client=_client_ip(request), log_id=log_id)
+        return _log_row(conn, log_id)
 
 
 @app.get("/api/logs/active")
 def logs_active():
     """A pulton lévő (még le nem zárt) tételek, a legközelebbi határidővel elöl (a lejártak is)."""
     with get_conn() as conn:
-        rows = conn.execute("SELECT * FROM thaw_logs WHERE status = 'open'").fetchall()
+        rows = conn.execute("SELECT * FROM thaw_logs WHERE status = 'open' AND voided_at IS NULL").fetchall()
     return sorted((row_to_log(r) for r in rows), key=_deadline)
 
 
 class CloseIn(BaseModel):
     status: Literal["used", "discarded"]
+    used_in_time: bool = False              # lejárt tételnél: a dolgozó megerősítette, hogy a lejárat előtt fogyott el
 
 
 @app.post("/api/logs/{log_id}/close")
-def close_log(log_id: int, data: CloseIn):
-    with get_conn() as conn:
-        row = conn.execute("SELECT status FROM thaw_logs WHERE id = ?", (log_id,)).fetchone()
-        if not row:
-            raise HTTPException(404, "A bejegyzés nem található.")
-        if row["status"] != "open":
+def close_log(log_id: int, data: CloseIn, request: Request):
+    with get_conn() as conn, tx(conn):
+        log = _log_row(conn, log_id)
+        if log["status"] != "open":
             raise HTTPException(409, "Ez a tétel már le van zárva.")
+        detail = STATUS_TEXT[data.status]
+        if data.status == "used" and _deadline(log) <= logic.now():
+            if not data.used_in_time:
+                raise HTTPException(409, "Ez a tétel lejárt. Csak akkor zárható „Elfogyott”-ként, ha még a lejárat előtt elfogyott.")
+            detail += " (lejárat után rögzítve; a dolgozó szerint még előtte elfogyott)"
         conn.execute("UPDATE thaw_logs SET status = ?, closed_at = ? WHERE id = ?",
                      (data.status, logic.now().isoformat(), log_id))
-        return row_to_log(conn.execute("SELECT * FROM thaw_logs WHERE id = ?", (log_id,)).fetchone())
+        audit(conn, "close", f"{_title(log)}: {detail}", client=_client_ip(request), log_id=log_id)
+        return _log_row(conn, log_id)
+
+
+class NoteIn(BaseModel):
+    note: Optional[str] = Field(None, max_length=200)
+
+    @field_validator("note")
+    @classmethod
+    def _one_line(cls, v):
+        return " ".join((v or "").split()) or None
+
+
+@app.post("/api/logs/{log_id}/note", dependencies=[Depends(require_admin)])
+def set_note(log_id: int, data: NoteIn, request: Request):
+    """Utólagos javítás: a rögzített adatok nem íródnak át, a megjegyzés a havi Word/Excel naplóba is bekerül."""
+    with get_conn() as conn, tx(conn):
+        row = conn.execute("SELECT * FROM thaw_logs WHERE id = ?", (log_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "A bejegyzés nem található.")
+        log = row_to_log(row)                              # visszavont tételhez is írható indoklás
+        changed = data.note != log["note"]
+        if changed:
+            conn.execute("UPDATE thaw_logs SET note = ? WHERE id = ?", (data.note, log_id))
+            audit(conn, "note", f"{_title(log)}: megjegyzés: {log['note'] or '–'} → {data.note or '–'}",
+                  actor="vezető", client=_client_ip(request), log_id=log_id)
+    result = _rebuild_docs(log["removed_at"][:7], pending_id=log_id) if changed else {"written": [], "errors": []}
+    return {"log": {**log, "note": data.note}, "documents": result}
+
+
+@app.get("/api/audit")
+def audit_for_day(day: Optional[date] = None):
+    """A nap módosításai (visszavonás, lezárás, selejt, megjegyzés, termékek), a legutóbbi elöl."""
+    day = day or logic.now().date()
+    with get_conn() as conn:
+        rows = conn.execute("SELECT at, actor, action, log_id, product_id, detail FROM audit_log"
+                            " WHERE at LIKE ? ORDER BY id DESC", (day.isoformat() + "%",)).fetchall()
+    return [dict(r) for r in rows]
 
 
 class CustomPrintIn(BaseModel):
@@ -615,7 +731,8 @@ def logs_for_day(day: date) -> list[dict]:
 def month_summary(month: str = Query(pattern=r"^\d{4}-\d{2}$")):
     """Havi összesítő: kiolvasztások, matricák, selejt és lezárások, termékenként is."""
     with get_conn() as conn:
-        rows = conn.execute("SELECT product_name_snapshot AS name, quantity, waste_qty, status FROM thaw_logs WHERE removed_at LIKE ?",
+        rows = conn.execute("SELECT product_name_snapshot AS name, quantity, waste_qty, status FROM thaw_logs"
+                            " WHERE removed_at LIKE ? AND voided_at IS NULL",
                             (month + "-%",)).fetchall()
     per: dict[str, dict] = {}
     tot = {"events": 0, "labels": 0, "waste": 0, "used": 0, "discarded": 0, "open": 0}
@@ -644,6 +761,7 @@ def _export(fmt: str, template: Optional[str], month: Optional[str]):
         y, m = n.year, n.month
     stem = documents.template_stem(template, cfg)
     path = documents.output_path(stem, fmt, y, m, cfg)
+    flush_pending()                                        # nyitott fájl miatt elmaradt módosítás is kerüljön bele
     if not path.exists():
         raise HTTPException(404, f"Még nincs {fmt.upper()} napló ehhez a hónaphoz ({path.name}).")
     media = ("application/vnd.openxmlformats-officedocument.wordprocessingml.document" if fmt == "docx"
@@ -672,6 +790,7 @@ def download_document(name: str):
     if not re.match(r"^[A-Za-z0-9_\-]+\.(docx|xlsx)$", name):
         raise HTTPException(400, "Érvénytelen fájlnév.")
     path = documents.output_dir(documents.load_config()) / name
+    flush_pending()
     if not path.exists():
         raise HTTPException(404, "Nincs ilyen fájl.")
     return FileResponse(path, filename=name)
@@ -682,27 +801,24 @@ class WasteIn(BaseModel):
 
 
 @app.post("/api/logs/{log_id}/waste")
-def set_waste(log_id: int, data: WasteIn):
+def set_waste(log_id: int, data: WasteIn, request: Request):
     """Selejt darabszám utólagos rögzítése (a papír napló „selejt db” oszlopához)."""
-    with get_conn() as conn:
-        if not conn.execute("SELECT 1 FROM thaw_logs WHERE id = ?", (log_id,)).fetchone():
-            raise HTTPException(404, "Nincs ilyen bejegyzés.")
-        conn.execute("UPDATE thaw_logs SET waste_qty = ? WHERE id = ?", (data.waste_qty, log_id))
-        return row_to_log(conn.execute("SELECT * FROM thaw_logs WHERE id = ?", (log_id,)).fetchone())
+    with get_conn() as conn, tx(conn):
+        log = _log_row(conn, log_id)
+        if data.waste_qty is not None and data.waste_qty > log["quantity"]:
+            raise HTTPException(400, f"A selejt nem lehet több a kivett mennyiségnél ({log['quantity']} db).")
+        if data.waste_qty != log["waste_qty"]:
+            conn.execute("UPDATE thaw_logs SET waste_qty = ? WHERE id = ?", (data.waste_qty, log_id))
+            show = lambda n: "–" if n is None else f"{n} db"
+            audit(conn, "waste", f"{_title(log)}: selejt: {show(log['waste_qty'])} → {show(data.waste_qty)}",
+                  client=_client_ip(request), log_id=log_id)
+        return _log_row(conn, log_id)
 
 
 @app.post("/api/documents/rebuild", dependencies=[Depends(require_admin)])
 def rebuild(data: RebuildIn):
-    y, m = map(int, data.month.split("-"))
-    with get_conn() as conn:
-        rows = conn.execute("SELECT * FROM thaw_logs WHERE removed_at LIKE ? ORDER BY removed_at, id",
-                            (f"{y:04d}-{m:02d}-%",)).fetchall()
-    result = documents.rebuild_month(y, m, [row_to_log(r) for r in rows])
-    if not result["errors"]:
-        with get_conn() as conn:
-            conn.execute("UPDATE thaw_logs SET doc_pending = 0, doc_pending_fmts = NULL WHERE removed_at LIKE ?",
-                         (f"{y:04d}-{m:02d}-%",))
-    return result
+    """Kézi újraépítés: tiszta sablonból indul (így lehet új sablonra váltani a hónap közben)."""
+    return _rebuild_docs(data.month, keep_text=False)
 
 
 # --- Word dokumentumok megnyitása és szerkesztése a böngészőben -------------
@@ -781,7 +897,7 @@ def save_word(kind: str, name: str, data: WordSaveIn):
     path = _word_path(kind, name)
     cfg = documents.load_config()
     try:
-        return wordedit.save(path, data.rev, data.blocks, documents.output_dir(cfg) / "backup")
+        return wordedit.save(path, data.rev, data.blocks, documents.output_dir(cfg) / "backup", text_only=kind == "log")
     except wordedit.Conflict as e:
         raise HTTPException(409, str(e))
     except ValueError as e:

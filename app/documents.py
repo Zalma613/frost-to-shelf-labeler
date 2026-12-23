@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import copy
+import filecmp
 import json
 import os
 import shutil
+import tempfile
 import threading
 from datetime import date, datetime
 from pathlib import Path
@@ -32,6 +34,7 @@ COLUMN_TITLES = {
     "thawed_at": "Kiolvadás ideje",
     "consume_until": "Fogyasztható",
     "quantity": "Mennyiség (db)",
+    "note": "Megjegyzés",
 }
 DATETIME_KEYS = {"removed_at", "thawed_at", "consume_until"}
 
@@ -151,9 +154,26 @@ def ensure_month_file(stem: str, fmt: str, year: int, month: int, cfg: dict) -> 
 # Értékek
 # ---------------------------------------------------------------------------
 
+def _remark(rec: dict) -> str:
+    """A tétel megjegyzése a naplóban: visszavonás és utólagos javítás."""
+    parts = []
+    if rec.get("voided_at"):
+        parts.append(f"VISSZAVONVA {datetime.fromisoformat(rec['voided_at']):%Y.%m.%d. %H:%M}")
+    if rec.get("note"):
+        parts.append(rec["note"])
+    return "; ".join(parts)
+
+
 def _value(key: str | None, rec: dict, cfg: dict, as_text: bool = True):
     if not key:
         return None
+    if key == "note":
+        return _remark(rec)
+    if key == "quantity" and rec.get("voided_at"):
+        return ""                                          # a visszavont tétel ne számítson bele az összegbe
+    if key == "product_name" and "note" not in cfg["columns"]:
+        # nincs külön megjegyzés oszlop: a név mellé kerül, hogy a naplóból kiderüljön
+        return " – ".join(x for x in (rec.get("product_name") or "", _remark(rec)) if x)
     v = rec.get(key)
     if v in (None, ""):
         return ""
@@ -310,25 +330,111 @@ def append_record(rec: dict, formats: list[str] | None = None) -> dict:
         return _write([rec], load_config(), formats)
 
 
-def rebuild_month(year: int, month: int, records: list[dict]) -> dict:
-    """A hónap munkafájljait újra létrehozza a sablonból és beírja az összes rekordot.
-    A régi fájlok az output/backup mappába kerülnek."""
+def missing_month_file(rec: dict) -> bool:
+    """Hiányzik-e a tétel hónapjának valamelyik fájlja (ilyenkor nem elég hozzáfűzni, a hónapot kell felépíteni)."""
     cfg = load_config()
+    (stem, year, month), _ = next(iter(_group([rec], cfg).items()))
+    return any(not output_path(stem, fmt, year, month, cfg).exists() for fmt in cfg["formats"])
+
+
+def _check_not_open(path: Path) -> None:
+    """PermissionError, ha a fájlt egy másik program (Word, Excel) fogja, és ezért nem cserélhető."""
+    with open(path, "r+b"):
+        pass
+
+
+def _backup(path: Path, stamp: str) -> Path:
+    """Másolat az output/backup mappába; korábbi mentést nem ír felül."""
+    d = path.parent / "backup"
+    d.mkdir(parents=True, exist_ok=True)
+    out, n = d / f"{path.stem}_{stamp}{path.suffix}", 2
+    while out.exists():
+        out = d / f"{path.stem}_{stamp}_{n}{path.suffix}"
+        n += 1
+    shutil.copyfile(path, out)
+    return out
+
+
+def _keep_text(old: Path, new: Path) -> None:
+    """A táblázaton kívüli, kézzel kitöltött szöveg (egység, hónap, felelős …) átvétele a régi Word-fájlból."""
+    from . import wordedit
+    try:
+        src = Document(old)
+    except Exception:  # noqa: BLE001 – sérült régi fájl nem akadályozhatja az újraépítést (a másolata megmarad)
+        return
+    dst = Document(new)
+    a, b = list(wordedit._body_items(src)), list(wordedit._body_items(dst))
+    if [k for k, _ in a] != [k for k, _ in b]:
+        return                                             # más a sablon szerkezete: nincs mihez illeszteni
+    for (kind, x), (_, y) in zip(a, b):
+        if kind == "p":
+            wordedit._set_para_text(y, x.text)
+    dst.save(new)
+
+
+def rebuild_month(year: int, month: int, records: list[dict], keep_text: bool = False) -> dict:
+    """A hónap munkafájljait újra létrehozza a sablonból és beírja az összes rekordot.
+    Mindent vagy semmit: az új fájlok egy ideiglenes mappában készülnek el, és csak akkor kerülnek a régiek helyére,
+    ha mindegyik cserélhető. Hibánál (pl. nyitott Excel) minden fájl a régi marad. A régiek másolata: output/backup."""
+    cfg = load_config()
+    out = output_dir(cfg)
+
+    def failed(msg: str) -> dict:
+        return {"written": [], "errors": [msg], "failed_formats": sorted(cfg["formats"])}
+
     with _lock:
-        backup = output_dir(cfg) / "backup"
-        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        out.mkdir(parents=True, exist_ok=True)
         suffix = f"_{year:04d}_{month:02d}."
-        if output_dir(cfg).exists():
-            for f in output_dir(cfg).iterdir():
-                if f.is_file() and suffix in f.name and f.suffix in (".docx", ".xlsx"):
-                    backup.mkdir(parents=True, exist_ok=True)
-                    try:
-                        shutil.move(str(f), backup / f"{f.stem}_{stamp}{f.suffix}")
-                    except PermissionError:
-                        return {"written": [], "errors": [f"{f.name}: a fájl nyitva van, zárd be és próbáld újra."]}
-        if not records:
-            return {"written": [], "errors": []}
-        return _write(records, cfg)
+        old = [f for f in out.iterdir() if f.is_file() and suffix in f.name and f.suffix in (".docx", ".xlsx")
+               and not f.name.startswith("~$")]            # ~$…: a megnyitott Word/Excel saját zárfájlja
+        stage = Path(tempfile.mkdtemp(prefix=".rebuild_", dir=out))
+        try:
+            name = ""
+            new: dict[Path, Path] = {}
+            try:
+                for f in old:
+                    name = f.name
+                    _check_not_open(f)
+                for (stem, y, m), recs in _group(records, cfg).items():
+                    for fmt in cfg["formats"]:
+                        target = output_path(stem, fmt, y, m, cfg)
+                        name, tmp = target.name, stage / target.name
+                        if target not in new:              # két sablonnév ugyanarra a fájlra is mutathat
+                            shutil.copyfile(ensure_template(stem, fmt, cfg), tmp)
+                            if keep_text and fmt == "docx" and target.exists():
+                                _keep_text(target, tmp)
+                            new[target] = tmp
+                        (_append_docx if fmt == "docx" else _append_xlsx)(tmp, recs, cfg)
+                _swap(new, old)
+            except PermissionError as exc:
+                name = Path(exc.filename2 or exc.filename or name).name
+                return failed(f"{name}: a fájl nyitva van, zárd be és próbáld újra.")
+            except Exception as exc:  # noqa: BLE001 – a napló régi fájljai ilyenkor érintetlenek
+                return failed(f"{name}: {exc}")
+            return {"written": [t.name for t in new], "errors": [], "failed_formats": []}
+        finally:
+            shutil.rmtree(stage, ignore_errors=True)
+
+
+def _swap(new: dict[Path, Path], old: list[Path]) -> None:
+    """Az elkészült fájlok a régiek helyére. Ha bármelyik csere elakad, mindet visszaállítja és továbbadja a hibát."""
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    backups = {f: _backup(f, stamp) for f in old}
+    try:
+        for target, tmp in new.items():
+            os.replace(tmp, target)
+        for f in old:
+            if f not in new:
+                f.unlink()
+    except OSError:
+        for target in new:
+            if target not in backups:
+                target.unlink(missing_ok=True)
+        for f, b in backups.items():
+            if not f.exists() or not filecmp.cmp(f, b, shallow=False):
+                shutil.copyfile(b, f)
+            b.unlink()
+        raise
 
 
 def list_output_files() -> list[dict]:

@@ -157,11 +157,22 @@ def load(path: Path) -> dict:
     return {"name": path.name, "rev": revision(path), "blocks": to_blocks(doc)}
 
 
-def save(path: Path, rev: str, blocks: list[dict], backup_dir: Path) -> dict:
+def _check_tables_unchanged(doc, blocks: list[dict]) -> None:
+    def cells(bs):
+        return [[r.get("cells") for r in b.get("rows") or []] for b in bs if b.get("t") == "table"]
+    if cells(to_blocks(doc)) != cells(blocks):
+        raise ValueError("A havi napló táblázata az adatbázisból készül, itt nem írható át. "
+                         "Javításhoz a Napló listában adj megjegyzést a tételhez.")
+
+
+def save(path: Path, rev: str, blocks: list[dict], backup_dir: Path, text_only: bool = False) -> dict:
+    """text_only: a táblázat nem módosítható (havi napló: a következő újraépítés úgyis felülírná)."""
     with documents._lock:
         if revision(path) != rev:
             raise Conflict("A fájl közben megváltozott (új kiolvasztás került bele). Nyisd meg újra.")
         doc = Document(path)
+        if text_only:
+            _check_tables_unchanged(doc, blocks)
         apply_blocks(doc, blocks)
         tmp = path.with_suffix(".tmp.docx")
         try:

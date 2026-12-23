@@ -95,6 +95,7 @@
         <div>
           <h2 id="cName" class="product-title">–</h2>
           <span id="cSeq" class="seq-chip">#–</span>
+          <span id="cPending" class="badge hidden">jóváhagyásra vár</span>
         </div>
         <button id="cRename" type="button" class="icon-btn" aria-label="Név átírása ehhez a kiolvasztáshoz"><svg class="ico"><use href="#i-pen"/></svg></button>
       </div>
@@ -132,6 +133,8 @@
         <div id="cExpSuggest" class="exp-suggest hidden"><span id="cExpSugText"></span>
           <button type="button" id="cExpYes" class="btn btn-go">Jó</button><button type="button" id="cExpNo" class="btn btn-ghost">Nem</button></div>
         <small id="cExpWarn" class="muted hidden">Ellenőrizd a gyári lejáratot.</small>
+        <small id="cExpCap" class="muted hidden">A gyári lejárat miatt rövidebb a határidő.</small>
+        <span id="cExpErr" class="hint name-err hidden" role="alert"></span>
       </label>
     </div>
 
@@ -192,6 +195,8 @@
 
     <details class="panel" id="customLog"><summary>Egyedi matricák</summary><div id="customLogList" class="rows rows-compact"></div></details>
 
+    <details class="panel hidden" id="auditLog"><summary>Módosítások</summary><div id="auditList" class="rows rows-compact"></div></details>
+
     <div class="panel" id="summaryPanel">
       <div class="section-head"><h2>Havi összesítő</h2></div>
       <div class="stats">
@@ -232,6 +237,7 @@
       <button id="docBack" type="button" class="btn btn-quiet btn-sm">Vissza</button>
       <h2 id="docTitle"></h2>
     </div>
+    <p id="docNote" class="muted hidden">A táblázat az adatbázisból készül, itt nem írható át. Javításhoz a Napló listában a ceruzával adj megjegyzést a tételhez.</p>
     <div id="docBody" class="docpage" aria-label="Dokumentum szerkesztése"></div>
     <div class="row-wrap docbar">
       <button id="docSave" type="button" class="btn btn-go" disabled><span class="btn-text">Mentés</span></button>

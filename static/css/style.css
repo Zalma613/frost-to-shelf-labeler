@@ -599,6 +599,10 @@ main { padding-top: 6px; padding-bottom: 24px; }
 .badge { background: var(--frost); color: var(--frost-ink); font-weight: 600; }
 .due-chip.soon { background: var(--due); color: #1b1300; }
 .row b { font-weight: 500; }
+.row-btns { display: flex; gap: 8px; }
+@media (max-width: 520px) { .row-btns { flex-direction: column; } }
+.modal-input { margin-bottom: 14px; }
+.row.voided .log-name { text-decoration: line-through; color: var(--ink-2); }
 .due-txt { font-weight: 500; }
 
 /* kapcsolók, választók, párbeszédablak */

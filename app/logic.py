@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import calendar
 import re
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 TZ = ZoneInfo("Europe/Budapest")
@@ -27,8 +27,14 @@ def add_real_time(start: datetime, delta: timedelta) -> datetime:
     return (start.astimezone(timezone.utc) + delta).astimezone(TZ)
 
 
-def compute_times(product: dict, removed_at: datetime) -> tuple[datetime, datetime]:
-    """Visszaadja: (thawed_at, consume_until) a termék szabálya alapján."""
+def factory_deadline(expiry: date) -> datetime:
+    """A gyári lejárat napjának vége: a feltüntetett nap még beleszámít."""
+    return datetime.combine(expiry, time(23, 59), tzinfo=TZ)
+
+
+def compute_times(product: dict, removed_at: datetime, factory_expiry: date | None = None) -> tuple[datetime, datetime]:
+    """Visszaadja: (thawed_at, consume_until) a termék szabálya alapján.
+    A fogyaszthatóság soha nem lehet későbbi a gyári lejáratnál."""
     thawed_at = add_real_time(removed_at, timedelta(hours=float(product.get("thaw_hours") or 0)))
     base = removed_at if product.get("shelf_life_base") == "removed" else thawed_at
     consume_until = add_real_time(
@@ -38,6 +44,8 @@ def compute_times(product: dict, removed_at: datetime) -> tuple[datetime, dateti
             hours=int(product.get("shelf_life_hours") or 0),
         ),
     )
+    if factory_expiry:
+        consume_until = min(consume_until, factory_deadline(factory_expiry))
     return thawed_at, consume_until
 
 
@@ -243,16 +251,6 @@ def analyze_barcode(raw: str) -> dict:
     code = clean_barcode(raw)
     return {"raw": raw, "is_gs1": False, "gtin": None, "factory_expiry": None,
             "lookup_codes": [code], "ais": {}, "expiry_uncertain": False}
-
-
-def find_product(products: list[dict], lookup_codes: list[str]) -> dict | None:
-    wanted = {normalize_barcode(c) for c in lookup_codes if c}
-    for p in products:
-        # egy terméknél több vonalkód is lehet (pl. karton és darab), szóközzel, vesszővel vagy ;-vel elválasztva
-        for code in split_barcodes(p.get("barcode")):
-            if normalize_barcode(code) in wanted:
-                return p
-    return None
 
 
 # ---------------------------------------------------------------------------
