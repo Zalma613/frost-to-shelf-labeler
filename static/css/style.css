@@ -659,3 +659,12 @@ main { padding-top: 6px; padding-bottom: 24px; }
 @media (prefers-reduced-motion: reduce) { .undo-bar { transition: none; } .undo-bar.show .undo-timer { animation: none; display: none; } }
 .chip .chip-n { margin-left: 6px; opacity: .7; font-weight: 500; }
 .printer-pill[data-state="neutral"] .dot { background: var(--ink-3); }
+
+/* Lejárat-jelöltek és egy tétel módosításai */
+.exp-cands { display: flex; flex-wrap: wrap; gap: 6px; flex-basis: 100%; }
+.exp-cands .btn.on { outline: 2px solid var(--go); }
+.exp-suggest:has(.exp-cands:not(.hidden)) { flex-wrap: wrap; }
+.exp-suggest:has(.exp-cands:not(.hidden)) #cExpSugText { flex-basis: 100%; }
+.events { flex-basis: 100%; margin-top: 8px; padding-top: 8px; border-top: 1px dashed color-mix(in srgb, currentColor 25%, transparent); font-size: .9rem; }
+.events .ev { padding: 2px 0; }
+.row[data-log] { flex-wrap: wrap; cursor: pointer; }

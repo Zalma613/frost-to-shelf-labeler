@@ -7,7 +7,7 @@ const H5_URL = "/static/vendor/html5-qrcode.min.js";
 
 const stats = { fps: 0, frames: 0, tries: 0, regions: 0, sharp: 0, mean: 0, err: "", mode: "", dec: "", size: "", enc: 0, rtt: 0, kb: 0, srv: 0 };
 let paused = false, photoIn, msgEl, dbgEl;
-let overlay, video, stream, rafId, h5, resolveFn, torchBtn, titleEl, lastFrame = null, lastDate = null;
+let overlay, video, stream, rafId, h5, resolveFn, torchBtn, titleEl, lastFrame = null, lastDate = null, lastCands = null, lastDateCands = null;
 
 function ensureOverlay() {
   if (overlay) return;
@@ -485,6 +485,7 @@ async function serverScan(src, mode, { rect = null, outW = 1600, q = 0.85, fast 
     const t1 = performance.now();
     const r = await fetch("/api/scan", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ image: url, mode, fast, expiry }) });
+    if (r.status === 503) return { busy: true };      // a szerver foglalt: csak ezt a képkockát hagyjuk ki (ha az olvasó nincs telepítve, 501 jön, és a telefon olvas)
     if (!r.ok) throw new Error(String(r.status));
     serverOk = true; stats.dec = "szerver";
     const j = await r.json();
@@ -496,14 +497,15 @@ async function serverScan(src, mode, { rect = null, outW = 1600, q = 0.85, fast 
 /** Lejárat egy képből: előbb a szerver, ha az nem érhető el, a böngészőbeli szövegfelismerő. */
 export async function readExpiry(src, sw, sh) {
   const sr = await serverScan(src, "expiry");
-  if (sr) return { date: sr.date, text: sr.text };
+  if (sr && !sr.busy) return { date: sr.date, text: sr.text, dates: sr.dates || (sr.date ? [sr.date] : []), ambiguous: !!sr.ambiguous };
   return localExpiry(src, sw, sh);
 }
 
 /** Lejárat-olvasás a hurokban: a szerver az egész képet nézi, a helyi olvasó váltakozva nagyított kivágásokat. */
 async function readExpiry2(f, crop) {
   const sr = await serverScan(f, "expiry");
-  if (sr) return { date: sr.date };
+  if (sr?.busy) return null;       // foglalt a szerver: ezt a képkockát kihagyjuk
+  if (sr) return { date: sr.date, dates: sr.dates || (sr.date ? [sr.date] : []), ambiguous: !!sr.ambiguous };
   return localExpiry(f, f.width, f.height, crop);
 }
 
@@ -536,7 +538,7 @@ async function onPhoto() {
       setMsg("Nem találtam vonalkódot. Próbáld közelebbről.");
     } else {
       const r = await readExpiry(c, c.width, c.height);
-      if (r.date) return finish({ date: r.date });
+      if (r.date) return finish({ date: r.date, dates: r.dates, ambiguous: r.ambiguous });
       setMsg("Nem találtam dátumot. Próbáld közelebbről.");
     }
   } catch (e) { stats.err = String(e?.message || e); setMsg("A fotót nem sikerült feldolgozni."); }
@@ -570,7 +572,7 @@ async function startCamera(mode) {
         else opt = { outW: 1600, q: 0.8, fast: false, expiry: true };   // az egész képen a lejáratot is keressük (a gyári dátum a vonalkód közelében van)
         inflight++; stats.frames++; fpsN++;
         serverScan(video, "code", opt).then((sr) => {
-          if (sr?.date) lastDate = sr.date;
+          if (sr?.date) { lastDate = sr.date; lastDateCands = sr.dates || [sr.date]; }
           if (sr?.code && alive()) { lastFrame = snapshot(); finish(sr.code); }
         }).finally(() => { inflight--; });
       }
@@ -609,7 +611,7 @@ async function startCamera(mode) {
               if (t) { lastFrame = f; return finish(t); }
             } else {
               const r = await readExpiry2(f, OCR_CROPS[round++ % OCR_CROPS.length]).catch((e) => { stats.err = String(e?.message || e); return null; });
-              if (r?.date) { if (seen === r.date) return finish({ date: r.date }); seen = r.date; }   // kétszer ugyanaz: elfogadjuk
+              if (r?.date) { if (seen === r.date) return finish({ date: r.date, dates: r.dates, ambiguous: r.ambiguous }); seen = r.date; }   // kétszer ugyanaz: elfogadjuk
             }
             if (!alive()) return;
           }
@@ -667,10 +669,13 @@ export function scanBarcode() { return openScanner("code"); }
 /** Megnyitja a kamerát a csomagolásra nyomtatott lejárat olvasásához; "YYYY-MM-DD" vagy null. */
 export async function scanExpiry() {
   const r = await openScanner("expiry", "Lejárat");
+  lastCands = r?.date ? (r.dates?.length ? r.dates : [r.date]) : null;
   return r?.date || null;
 }
 
 /** A legutóbbi sikeres vonalkód-olvasás képkockája (a lejárat háttérben történő kereséséhez). */
 /** A vonalkód olvasása közben véletlenül már megtalált lejárat ("YYYY-MM-DD") vagy null; egyszer adja vissza. */
 export function takeLastDate() { const d = lastDate; lastDate = null; return d; }
+/** Az utoljára olvasott lejárat összes jelölt dátuma (több különböző dátum esetén a felület mindet felkínálja); egyszer adja vissza. */
+export function takeLastCandidates() { const c = lastCands || lastDateCands; lastCands = lastDateCands = null; return c; }
 export function takeLastFrame() { const f = lastFrame; lastFrame = null; return f; }

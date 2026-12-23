@@ -242,10 +242,15 @@ LOG_COLUMNS = {
     "waste_qty": "INTEGER",                                # selejt db (papír napló), utólag adható meg
     "voided_at": "TEXT",                                   # visszavont rögzítés: a sor megmarad, de nem számít
     "note": "TEXT",                                        # utólagos megjegyzés / javítás (vezető)
+    "void_reason": "TEXT",                                 # a visszavonás oka
+    "undo_token_hash": "TEXT",                             # a rögzítő eszköz visszavonási kódjának hash-e
+    "capped_by_factory": "INTEGER NOT NULL DEFAULT 0",     # 1: a gyári lejárat rövidítette le a határidőt
+    "log_prefix_snapshot": "TEXT",                         # a termék betűjele a rögzítéskor
+    "log_group_snapshot": "TEXT",                          # a termék napló-csoportja a rögzítéskor
 }
 
 PRODUCT_COLUMNS = {
-    "log_group": "TEXT",                                   # papír napló csoportja: wrap | kolbasz | kifli
+    "log_group": "TEXT",                                   # papír napló csoportja (szabad szöveg, pl. wrap, kolbasz, kifli)
     "log_prefix": "TEXT",                                  # sorszám betűjele a naplóban (K, S, XXL M, F …)
     "approved": "INTEGER NOT NULL DEFAULT 1",              # 0 = PIN nélkül vették fel, vezetői jóváhagyásra vár
 }
@@ -310,5 +315,6 @@ def row_to_log(r: sqlite3.Row) -> dict:
     d = dict(r)
     d["product_name"] = d.pop("product_name_snapshot")
     d["category"] = d.pop("category_snapshot")
+    d.pop("undo_token_hash", None)                 # sosem kerül ki az API-ba
     d["label_lines"] = (d.get("label_text") or "").split("\n") if d.get("label_text") else []
     return d

@@ -4,7 +4,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
+import secrets
 import sqlite3
+import threading
 import time
 from pathlib import Path
 from contextlib import asynccontextmanager
@@ -133,7 +135,7 @@ class ProductIn(BaseModel):
     custom_label_text: Optional[str] = Field(None, max_length=300)
     template_name: Optional[str] = None
     sort_order: int = 0
-    log_group: Optional[Literal["wrap", "kolbasz", "kifli"]] = None
+    log_group: Optional[str] = Field(None, max_length=40)       # szabad szöveg (pl. wrap, kolbasz, kifli)
     log_prefix: Optional[str] = Field(None, max_length=10)
     seq_next: Optional[int] = Field(None, ge=1, le=999999)  # a termék következő sorszáma (csak ha módosították)
     seq_next_expected: Optional[int] = Field(None, ge=1, le=999999)  # amit a szerkesztő megnyitáskor látott
@@ -222,6 +224,8 @@ MAX_IMAGE_CHARS = 2 * 1024 * 1024
 class PrintImageIn(BaseModel):
     image: str
     quantity: int = Field(1, ge=1, le=99)
+    log_id: Optional[int] = None             # naplózott kiolvasztás (vagy újranyomtatása)
+    custom_print_id: Optional[int] = None    # naplózott egyedi matrica
 
 
 class RebuildIn(BaseModel):
@@ -397,7 +401,7 @@ def _preview(conn, p: dict, factory_expiry: Optional[date] = None) -> dict:
            "consume_until": consume.isoformat(), "label_thawed_at": l_thawed.isoformat(),
            "label_consume_until": l_consume.isoformat(), "quantity": 1,
            "factory_expiry": factory_expiry.isoformat() if factory_expiry else None}
-    return {**rec, "expiry_capped": capped, "expiry_error": error, "fog": logic.label_fields(rec)["fog"],
+    return {**rec, "capped_by_factory": int(capped), "expiry_error": error, "fog": logic.label_fields(rec)["fog"],
             "label_lines": logic.build_label_lines(rec, _template_for(conn, p)), "product": p}
 
 
@@ -424,11 +428,12 @@ def _thaw(data: ThawIn):
         if p["require_factory_expiry"] and not data.factory_expiry:
             raise HTTPException(400, "Ennél a terméknél kötelező megadni a gyári lejáratot.")
         removed, thawed, consume, l_thawed, l_consume = _timed(conn, p, data.factory_expiry)
-        _, expiry_error = _expiry_check(p, removed, l_thawed, l_consume, data.factory_expiry)
+        capped, expiry_error = _expiry_check(p, removed, l_thawed, l_consume, data.factory_expiry)
         if expiry_error:
             raise HTTPException(400, expiry_error)
         _no_date_in_name((data.name_override or "").strip())
         name = (data.name_override or "").strip() or p["name"]
+        undo_token = secrets.token_urlsafe(16)
         conn.execute("BEGIN IMMEDIATE")
         try:
             seq = _next_seq(conn, p["id"], logic.now())
@@ -470,11 +475,13 @@ def _thaw(data: ThawIn):
             cur = conn.execute(
                 "INSERT INTO thaw_logs(thaw_code, product_id, product_name_snapshot, category_snapshot, barcode,"
                 " template_name, factory_expiry, removed_at, thawed_at, consume_until, quantity, label_text,"
-                " label_thawed_at, label_consume_until, label_edited, created_at)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " label_thawed_at, label_consume_until, label_edited, created_at, capped_by_factory,"
+                " undo_token_hash, log_prefix_snapshot, log_group_snapshot)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (code, p["id"], name, p["category"], rec["barcode"], p["template_name"], rec["factory_expiry"],
                  rec["removed_at"], rec["thawed_at"], rec["consume_until"], data.quantity, "\n".join(lines),
-                 rec["label_thawed_at"], rec["label_consume_until"], edited, logic.now().isoformat()))
+                 rec["label_thawed_at"], rec["label_consume_until"], edited, logic.now().isoformat(),
+                 int(capped), _token_hash(undo_token), p.get("log_prefix"), p.get("log_group")))
             conn.execute("COMMIT")
         except _Stale:
             conn.execute("ROLLBACK")
@@ -494,7 +501,11 @@ def _thaw(data: ThawIn):
         _track_pending(log["id"], doc_result)
         if not doc_result["errors"]:
             flush_pending()
-    return {"log": log, "label_lines": lines, "documents": doc_result}
+    return {"log": log, "label_lines": lines, "documents": doc_result, "undo_token": undo_token}
+
+
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
 
 
 def _track_pending(log_id: int, result: dict) -> None:
@@ -518,6 +529,16 @@ def _rebuild_docs(ym: str, *, keep_text: bool = True, pending_id: Optional[int] 
         elif pending_id is not None:
             _track_pending(pending_id, result)
     return result
+
+
+def _sync_row(log_id: int, key: str) -> None:
+    """A tétel selejt / állapot oszlopa a havi fájlban (ha a config.json bekapcsolja). Hiba esetén később pótlódik."""
+    with documents._lock:
+        with get_conn() as conn:
+            row = conn.execute("SELECT * FROM thaw_logs WHERE id = ?", (log_id,)).fetchone()
+        result = documents.update_row(row_to_log(row), {key})
+        if result["errors"]:
+            _track_pending(log_id, result)
 
 
 def flush_pending() -> None:
@@ -562,6 +583,33 @@ def logs_recent(days: int = Query(2, ge=1, le=14)):
 UNDO_WINDOW_MIN = 10
 
 
+class UndoIn(BaseModel):
+    token: Optional[str] = Field(None, max_length=100)
+    reason: Optional[str] = Field(None, max_length=100)
+
+    @field_validator("reason")
+    @classmethod
+    def _one_line(cls, v):
+        return " ".join((v or "").split()) or None
+
+
+def _within(ts: Optional[str], minutes: int) -> bool:
+    try:
+        return logic.now() - datetime.fromisoformat(ts) <= timedelta(minutes=minutes)
+    except (TypeError, ValueError):
+        return False
+
+
+def _with_pin(request: Request, pin: Optional[str]) -> bool:
+    """Igaz, ha a kérés helyes vezetői PIN-nel jött (hibás PIN: 401, sok próbálkozás: 429)."""
+    with get_conn() as conn:
+        pin_set = bool(get_settings(conn).get("admin_pin"))
+    if pin_set and pin:
+        require_admin(request, pin)
+        return True
+    return False
+
+
 def _log_row(conn, log_id: int) -> dict:
     """Élő (nem visszavont) naplósor módosításhoz."""
     row = conn.execute("SELECT * FROM thaw_logs WHERE id = ?", (log_id,)).fetchone()
@@ -577,24 +625,28 @@ def _title(log: dict) -> str:
 
 
 @app.post("/api/logs/{log_id}/undo")
-def undo_log(log_id: int, request: Request):
-    """Az elrontott rögzítés visszavonása: a sor „visszavonva” jelöléssel megmarad (adatbázis, Napló fül, Word/Excel),
-    a sorszám visszaáll (ha közben nem lett újabb). Csak frissen rögzített tételre."""
+def undo_log(log_id: int, request: Request, data: Optional[UndoIn] = None, x_admin_pin: Optional[str] = Header(default=None)):
+    """Az elrontott rögzítés visszavonása: a sor „visszavonva” jelöléssel megmarad (adatbázis, Napló fül, Word/Excel).
+    A sorszám nem áll vissza, mert a matrica már kint lehet. 10 percig a rögzítő eszköz teheti meg (undo_token),
+    vezetői PIN-nel később is."""
+    data = data or UndoIn()
+    with get_conn() as conn:
+        log = _log_row(conn, log_id)
+        stored = conn.execute("SELECT undo_token_hash FROM thaw_logs WHERE id = ?", (log_id,)).fetchone()[0]
+    own = bool(data.token and stored and secrets.compare_digest(_token_hash(data.token), stored))
+    admin = False
+    if not (own and _within(log["created_at"], UNDO_WINDOW_MIN)):
+        admin = _with_pin(request, x_admin_pin)
+        if not admin and own:
+            raise HTTPException(409, "Ez a tétel már csak vezetői PIN-nel vonható vissza.")
+        if not admin:
+            raise HTTPException(403, "Visszavonni csak a rögzítő eszközről vagy vezetői PIN-nel lehet.")
     with get_conn() as conn, tx(conn):
         log = _log_row(conn, log_id)
-        try:
-            too_old = logic.now() - datetime.fromisoformat(log["created_at"]) > timedelta(minutes=UNDO_WINDOW_MIN)
-        except (TypeError, ValueError):
-            too_old = True
-        if too_old:
-            raise HTTPException(409, "Ez a tétel már nem vonható vissza.")
-        conn.execute("UPDATE thaw_logs SET voided_at = ? WHERE id = ?", (logic.now().isoformat(), log_id))
-        pid = log["product_id"]
-        if pid is not None and str(log["thaw_code"]).isdigit():
-            p = conn.execute("SELECT seq_last FROM products WHERE id = ?", (pid,)).fetchone()
-            if p and int(p["seq_last"] or 0) == int(log["thaw_code"]) and int(log["thaw_code"]) > 0:
-                conn.execute("UPDATE products SET seq_last = ? WHERE id = ?", (int(log["thaw_code"]) - 1, pid))
-        audit(conn, "undo", f"{_title(log)}: rögzítés visszavonva", client=_client_ip(request), log_id=log_id)
+        conn.execute("UPDATE thaw_logs SET voided_at = ?, void_reason = ? WHERE id = ?",
+                     (logic.now().isoformat(), data.reason, log_id))
+        audit(conn, "undo", f"{_title(log)}: rögzítés visszavonva" + (f" ({data.reason})" if data.reason else ""),
+              actor="vezető" if admin else "pult", client=_client_ip(request), log_id=log_id)
     return {"ok": True, "documents": _rebuild_docs(log["removed_at"][:7], pending_id=log_id)}
 
 
@@ -602,15 +654,34 @@ STATUS_TEXT = {"used": "elfogyott", "discarded": "kidobva", "open": "a pulton"}
 
 
 @app.post("/api/logs/{log_id}/reopen")
-def reopen_log(log_id: int, request: Request):
-    """Az „Elfogyott” / „Kidobva” lezárás visszavonása: a tétel újra a pulton van."""
+def reopen_log(log_id: int, request: Request, x_admin_pin: Optional[str] = Header(default=None)):
+    """Az „Elfogyott” / „Kidobva” lezárás visszavonása: a tétel újra a pulton van. 10 percen túl vezetői PIN kell."""
+    with get_conn() as conn:
+        log = _log_row(conn, log_id)
+    if log["status"] == "open":
+        return log
+    admin = not _within(log["closed_at"], UNDO_WINDOW_MIN)
+    if admin:
+        require_admin(request, x_admin_pin)
     with get_conn() as conn, tx(conn):
         log = _log_row(conn, log_id)
-        if log["status"] != "open":
-            conn.execute("UPDATE thaw_logs SET status = 'open', closed_at = NULL WHERE id = ?", (log_id,))
-            audit(conn, "reopen", f"{_title(log)}: „{STATUS_TEXT[log['status']]}” visszavonva, újra a pulton",
-                  client=_client_ip(request), log_id=log_id)
-        return _log_row(conn, log_id)
+        conn.execute("UPDATE thaw_logs SET status = 'open', closed_at = NULL WHERE id = ?", (log_id,))
+        audit(conn, "reopen", f"{_title(log)}: „{STATUS_TEXT[log['status']]}” visszavonva, újra a pulton",
+              actor="vezető" if admin else "pult", client=_client_ip(request), log_id=log_id)
+        out = _log_row(conn, log_id)
+    _sync_row(log_id, "status")
+    return out
+
+
+@app.get("/api/logs/{log_id}/events")
+def log_events(log_id: int):
+    """Egy tétel módosításai időrendben."""
+    with get_conn() as conn:
+        log = conn.execute("SELECT * FROM thaw_logs WHERE id = ?", (log_id,)).fetchone()
+        if not log:
+            raise HTTPException(404, "A bejegyzés nem található.")
+        rows = conn.execute("SELECT at, actor, action, detail FROM audit_log WHERE log_id = ? ORDER BY id", (log_id,)).fetchall()
+    return [{**dict(r), "detail": r["detail"].removeprefix(f"{_title(row_to_log(log))}: ")} for r in rows]
 
 
 @app.get("/api/logs/active")
@@ -640,7 +711,9 @@ def close_log(log_id: int, data: CloseIn, request: Request):
         conn.execute("UPDATE thaw_logs SET status = ?, closed_at = ? WHERE id = ?",
                      (data.status, logic.now().isoformat(), log_id))
         audit(conn, "close", f"{_title(log)}: {detail}", client=_client_ip(request), log_id=log_id)
-        return _log_row(conn, log_id)
+        out = _log_row(conn, log_id)
+    _sync_row(log_id, "status")
+    return out
 
 
 class NoteIn(BaseModel):
@@ -734,8 +807,10 @@ def month_summary(month: str = Query(pattern=r"^\d{4}-\d{2}$")):
         rows = conn.execute("SELECT product_name_snapshot AS name, quantity, waste_qty, status FROM thaw_logs"
                             " WHERE removed_at LIKE ? AND voided_at IS NULL",
                             (month + "-%",)).fetchall()
+        voided = conn.execute("SELECT COUNT(*) FROM thaw_logs WHERE removed_at LIKE ? AND voided_at IS NOT NULL",
+                              (month + "-%",)).fetchone()[0]
     per: dict[str, dict] = {}
-    tot = {"events": 0, "labels": 0, "waste": 0, "used": 0, "discarded": 0, "open": 0}
+    tot = {"events": 0, "labels": 0, "waste": 0, "used": 0, "discarded": 0, "open": 0, "voided": voided}
     for r in rows:
         p = per.setdefault(r["name"], {"name": r["name"], "events": 0, "labels": 0, "waste": 0})
         p["events"] += 1; p["labels"] += r["quantity"] or 0; p["waste"] += r["waste_qty"] or 0
@@ -812,7 +887,9 @@ def set_waste(log_id: int, data: WasteIn, request: Request):
             show = lambda n: "–" if n is None else f"{n} db"
             audit(conn, "waste", f"{_title(log)}: selejt: {show(log['waste_qty'])} → {show(data.waste_qty)}",
                   client=_client_ip(request), log_id=log_id)
-        return _log_row(conn, log_id)
+        out = _log_row(conn, log_id)
+    _sync_row(log_id, "waste_qty")
+    return out
 
 
 @app.post("/api/documents/rebuild", dependencies=[Depends(require_admin)])
@@ -1015,8 +1092,31 @@ async def printer_status():
     return await printer.check_status(s)
 
 
-@app.post("/api/print-image")
-async def print_image(data: PrintImageIn):
+PRINT_FRESH_MIN = 10
+NO_TARGET_MSG = "Nyomtatás csak naplózott tartalomra lehetséges (hiányzik a log_id vagy a custom_print_id)."
+
+
+def _check_print_target(data: PrintImageIn) -> None:
+    """Csak naplózott tartalom nyomtatható: log_id (nem visszavont sor, újranyomtatás is lehet) vagy
+    custom_print_id (az elmúlt 10 percben készült egyedi matrica)."""
+    if data.log_id is None and data.custom_print_id is None:
+        raise HTTPException(400, NO_TARGET_MSG)
+    with get_conn() as conn:
+        if data.log_id is not None:
+            row = conn.execute("SELECT voided_at FROM thaw_logs WHERE id = ?", (data.log_id,)).fetchone()
+            if not row:
+                raise HTTPException(400, "A naplóbejegyzés nem található.")
+            if row["voided_at"]:
+                raise HTTPException(409, "Visszavont tétel matricája nem nyomtatható.")
+            return
+        row = conn.execute("SELECT printed_at FROM custom_prints WHERE id = ?", (data.custom_print_id,)).fetchone()
+    if not row:
+        raise HTTPException(400, "Az egyedi matrica naplóbejegyzése nem található.")
+    if not _within(row["printed_at"], PRINT_FRESH_MIN):
+        raise HTTPException(409, "Az egyedi matrica nyomtatási ideje lejárt, készítsd el újra.")
+
+
+def _check_image(data: PrintImageIn) -> None:
     if len(data.image) > MAX_IMAGE_CHARS:
         raise HTTPException(400, "Túl nagy kép (legfeljebb 2 MB).")
     try:
@@ -1025,6 +1125,12 @@ async def print_image(data: PrintImageIn):
         raise HTTPException(400, "A kép nem olvasható.")
     if w > 384 or h > 800:
         raise HTTPException(400, "A kép legfeljebb 384×800 pixel lehet.")
+
+
+@app.post("/api/print-image")
+async def print_image(data: PrintImageIn):
+    _check_print_target(data)
+    _check_image(data)
     with get_conn() as conn:
         s = get_settings(conn)
     try:
@@ -1045,10 +1151,39 @@ class ScanIn(BaseModel):
     fast: bool = False                      # gyors kérés: kevesebb változatot próbál (sűrű, kis képek)
 
 
+# Egyszerre legfeljebb 2 vonalkód-olvasás és 1 OCR fut; ha 2 mp-en belül nem szabadul fel hely, 503 (a kliens tartaléka kezeli).
+SCAN_WAIT_SECONDS = 2.0
+EXPIRY_EVERY_N = 4                          # kódolvasó módban az OCR csak minden 4. kérésnél fut
+MAX_SCAN_CHARS = 3 * 1024 * 1024
+_sems: dict[str, tuple] = {}
+_expiry_counts: dict[str, int] = {}
+
+
+def _sem(name: str, n: int) -> asyncio.Semaphore:
+    """Eseményhurkonként egy példány (a modulszintű szemafor új hurokkal, pl. tesztben, nem használható újra)."""
+    loop = asyncio.get_running_loop()
+    cur = _sems.get(name)
+    if not cur or cur[0] is not loop:
+        cur = _sems[name] = (loop, asyncio.Semaphore(n))
+    return cur[1]
+
+
+async def _guarded(name: str, n: int, fn, *args):
+    sem = _sem(name, n)
+    try:
+        await asyncio.wait_for(sem.acquire(), SCAN_WAIT_SECONDS)
+    except asyncio.TimeoutError:
+        raise HTTPException(503, "Foglalt, próbáld újra.")
+    try:
+        return await asyncio.to_thread(fn, *args)
+    finally:
+        sem.release()
+
+
 @app.post("/api/scan")
-async def scan_image(data: ScanIn):
+async def scan_image(data: ScanIn, request: Request):
     """A telefon képkockát küld, a vonalkódot / lejáratot a szerver olvassa ki (zxing-cpp, RapidOCR)."""
-    if len(data.image) > 6 * 1024 * 1024:
+    if len(data.image) > MAX_SCAN_CHARS:
         raise HTTPException(400, "Túl nagy kép.")
     try:
         img = printer.decode_data_url(data.image)
@@ -1058,42 +1193,57 @@ async def scan_image(data: ScanIn):
     try:
         if data.mode == "code":
             t0 = time.perf_counter()
-            codes = await asyncio.to_thread(vision.read_codes, img, 3.0, data.fast)
-            out = {"codes": codes, "code": codes[0] if codes else None}
+            codes = await _guarded("codes", 2, vision.read_codes, img, 3.0, data.fast)
+            out = {"codes": codes, "code": codes[0] if codes else None, "date": None}
             if data.expiry:
-                try:
-                    out["date"] = (await asyncio.to_thread(vision.read_expiry, img))["date"]
-                except vision.VisionUnavailable:
-                    out["date"] = None
+                ip = _client_ip(request)
+                n = _expiry_counts[ip] = _expiry_counts.get(ip, -1) + 1
+                if n % EXPIRY_EVERY_N == 0 and not _sem("ocr", 1).locked():      # csak minden 4. kérésnél; foglalt OCR-nél kihagyja
+                    try:
+                        r = await _guarded("ocr", 1, vision.read_expiry, img)
+                        out["date"], out["ambiguous"], out["dates"] = r["date"], r["ambiguous"], r["dates"]
+                    except (vision.VisionUnavailable, HTTPException):
+                        out["date"] = None
             out["ms"] = round((time.perf_counter() - t0) * 1000)
             return out
-        r = await asyncio.to_thread(vision.read_expiry, img)
-        return {"date": r["date"], "text": r["text"]}
+        r = await _guarded("ocr", 1, vision.read_expiry, img)
+        return {"date": r["date"], "text": r["text"], "ambiguous": r["ambiguous"], "dates": r["dates"]}
     except vision.VisionUnavailable as exc:
-        raise HTTPException(503, f"A szerveroldali olvasó nem érhető el: {exc}")
+        raise HTTPException(501, f"A szerveroldali olvasó nem érhető el: {exc}")     # nem 503: az a „foglalt, próbáld újra”
+
+
+_a4_lock = threading.Lock()
+A4_QUEUED_MSG = "A lap a nyomtatási sorba került."
+
+
+def _print_a4_locked(data: PrintImageIn) -> int:
+    """A „következő szabad hely” olvasása, a nyomtatás és az írás egyetlen zárban (két kérés ne kapja ugyanazt a helyet)."""
+    with _a4_lock:
+        with get_conn() as conn:
+            s = get_settings(conn)
+        cols = min(8, max(1, int(s.get("a4_cols") or 3))); rows = min(20, max(1, int(s.get("a4_rows") or 8)))
+        start = int(s.get("a4_next") or 0) % (cols * rows)
+        nxt = a4.print_sheet(data.image, data.quantity, cols, rows, start, db.DATA_DIR / "print")
+        with get_conn() as conn:
+            conn.execute("INSERT INTO settings(key, value) VALUES ('a4_next', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (str(nxt),))
+        return nxt
 
 
 @app.post("/api/print-a4")
 async def print_a4(data: PrintImageIn):
     """A4 matricalap: a szerver rakja össze és küldi a gép alapértelmezett nyomtatójára (nem a telefon nyomtat)."""
-    if len(data.image) > MAX_IMAGE_CHARS:
-        raise HTTPException(400, "Túl nagy kép (legfeljebb 2 MB).")
-    with get_conn() as conn:
-        s = get_settings(conn)
-    cols = min(8, max(1, int(s.get("a4_cols") or 3))); rows = min(20, max(1, int(s.get("a4_rows") or 8)))
-    start = int(s.get("a4_next") or 0) % (cols * rows)
+    _check_print_target(data)
+    _check_image(data)
     try:
-        nxt = await asyncio.to_thread(a4.print_sheet, data.image, data.quantity, cols, rows, start, db.DATA_DIR / "print")
+        nxt = await asyncio.to_thread(_print_a4_locked, data)
     except printer.PrinterError as exc:
         raise HTTPException(503, str(exc))
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(503, f"Nyomtatási hiba: {exc}")
-    with get_conn() as conn:
-        conn.execute("INSERT INTO settings(key, value) VALUES ('a4_next', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (str(nxt),))
-    return {"ok": True, "a4_next": nxt}
+    return {"ok": True, "a4_next": nxt, "message": A4_QUEUED_MSG}
 
 
-@app.post("/api/print-a4/reset")
+@app.post("/api/print-a4/reset", dependencies=[Depends(require_admin)])
 def print_a4_reset():
     with get_conn() as conn:
         conn.execute("INSERT INTO settings(key, value) VALUES ('a4_next', '0') ON CONFLICT(key) DO UPDATE SET value = '0'")
@@ -1131,8 +1281,8 @@ def connect_info(request: Request):
 
 @app.get("/api/cert")
 def download_cert():
-    """A (nyilvános) önaláírt tanúsítvány letöltése, hogy a telefon megbízhatónak jelölhesse. A kulcs sosem szolgálható ki."""
-    p = BASE_DIR / "certs" / "cert.pem"
+    """A helyi CA nyilvános tanúsítványa (ca.pem), hogy a telefon megbízhatónak jelölhesse. Kulcsot sosem szolgál ki."""
+    p = BASE_DIR / "certs" / "ca.pem"
     if not p.exists():
         raise HTTPException(404, "Nincs tanúsítvány (a szerver HTTP-n fut).")
     return FileResponse(p, media_type="application/x-x509-ca-cert", filename="frost-to-shelf.crt")

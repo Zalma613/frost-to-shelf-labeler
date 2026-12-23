@@ -93,11 +93,25 @@ jobs:
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF_NAME#v}"; else v="$(tr -d '[:space:]' < VERSION)"; fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
+      - name: Létezik már a kiadás?
+        id: exists
+        run: |
+          # A main-re pusholt commit csak új VERSION esetén ad ki: különben a meglévő vX.Y.Z telepítői
+          # felülíródnának egy másik commit buildjével, a tag pedig a régi commitra mutatna.
+          v="${{ steps.ver.outputs.version }}"
+          if [[ "$GITHUB_REF" != refs/tags/v* ]] && [[ -n "$(git ls-remote --tags origin "v$v")" ]]; then
+            echo "A v$v már kiadva; emeld a VERSION-t."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/download-artifact@v4
+        if: steps.exists.outputs.skip != 'true'
         with:
           path: release-files
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
+        if: steps.exists.outputs.skip != 'true'
         with:
           tag_name: v${{ steps.ver.outputs.version }}
           target_commitish: ${{ github.sha }}
