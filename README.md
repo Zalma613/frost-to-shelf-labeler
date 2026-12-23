@@ -33,7 +33,7 @@ Python 3.11 vagy újabb kell.
 
 ### Windows (telepítővel, Python nélkül)
 Töltsd le a legfrissebb `FrostToShelf-Setup-x.y.z.exe` fájlt a GitHub **Releases** oldalról, és futtasd. Rendszergazdai jog nem kell. Indítás után a böngésző magától megnyílik a http://localhost:8000 címen. Az adatok (adatbázis, napló, sablonok) a `%LOCALAPPDATA%\FrostToShelf` mappában vannak, és frissítéskor megmaradnak.
-Új kiadás: írd át a `VERSION` fájlt (pl. `1.1.0`), és told a `main` ágra: a GitHub Actions megépíti a telepítőt, és `v1.1.0` kiadásként csatolja. (Tag pusholása is működik.) Ha a `vX.Y.Z` kiadás már létezik, a `main`-re pusholt újabb commit nem írja felül: a workflow kiírja, hogy „A vX.Y.Z már kiadva; emeld a VERSION-t.”
+Új kiadás: írd át a `VERSION` fájlt (pl. `1.1.0`), és told a `main` ágra: a GitHub Actions megépíti a telepítőt, és `v1.1.0` kiadásként csatolja. (Tag pusholása is működik.) Ha a `vX.Y.Z` kiadás már létezik, a `main`-re pusholt újabb commit nem írja felül: a workflow kiírja, hogy „A vX.Y.Z már kiadva; emeld a VERSION-t.” A kiadás a windowsos és a linuxos telepítővel jelenik meg, a macOS-es `.dmg` később, külön kerül hozzá. Ha a macOS-es építés elmaradt (a GitHubnak nem volt szabad gépe), az Actions oldalon a futásnál a **Re-run failed jobs** gomb pótolja.
 
 #### Aláíratlan telepítők
 A telepítők **nincsenek kódaláírással ellátva**, ezért az első indításkor az operációs rendszer figyelmeztet:
