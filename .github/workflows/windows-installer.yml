@@ -17,13 +17,12 @@ jobs:
       matrix:
         include:
           - { os: windows-latest, name: windows }
-          - { os: macos-latest, name: macos }
           - { os: ubuntu-22.04, name: linux }   # régebbi glibc: Debian 12 / Ubuntu 22.04+ is futtatja
     runs-on: ${{ matrix.os }}
     defaults:
       run:
         shell: bash
-    steps:
+    steps: &build_steps
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
@@ -82,10 +81,25 @@ jobs:
           name: FrostToShelf-${{ matrix.name }}
           path: dist-installer/*
 
+  # Külön feladat, hogy a kiadás ne várjon rá: a GitHubnak néha órákig nincs szabad macOS gépe.
+  build-macos:
+    strategy:
+      matrix:
+        include:
+          - { os: macos-latest, name: macos }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps: *build_steps
+
   release:
-    needs: build
+    needs: build            # Windows és Linux; a macOS telepítőt a release-macos teszi hozzá
     if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      skip: ${{ steps.exists.outputs.skip }}
     steps:
       - uses: actions/checkout@v4
       - name: Verzió
@@ -117,3 +131,18 @@ jobs:
           target_commitish: ${{ github.sha }}
           files: release-files/*
           generate_release_notes: true
+
+  # A kész .dmg a már kiadott verzióhoz kerül. Ha a macOS építés elmaradt: az Actions oldalon
+  # „Re-run failed jobs”, és ez a feladat utána pótolja.
+  release-macos:
+    needs: [release, build-macos]
+    if: needs.release.outputs.skip == 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: FrostToShelf-macos
+          path: release-files
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "v${{ needs.release.outputs.version }}" release-files/*.dmg --clobber --repo "$GITHUB_REPOSITORY"
